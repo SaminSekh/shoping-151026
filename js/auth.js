@@ -523,6 +523,11 @@
         var initial = (p.name || p.phone || 'U').trim().charAt(0).toUpperCase();
         var addresses = p.addresses || [];
 
+        var pushRow = (NC.push && NC.push.isSupported() && NC.push.isConfigured())
+            ? '<p class="account-row"><span>Notifications</span>' +
+            '<button class="btn btn-outline btn-sm" type="button" data-push-toggle disabled>…</button></p>'
+            : '';
+
         return '<div class="account-panel">' +
             '<div class="account-head">' +
             '<span class="account-avatar">' + (u.avatar ? '<img src="' + esc(u.avatar) + '" alt="">' : esc(initial)) + '</span>' +
@@ -530,6 +535,7 @@
             '<span class="muted">' + esc(p.phone ? '+' + p.phone : 'Guest account') + '</span></div>' +
             '</div>' +
             (p.phone ? '<p class="account-row"><span>Mobile</span><b>' + esc(p.phone) + '</b></p>' : '') +
+            pushRow +
             '<h4 class="account-sub">Saved addresses</h4>' +
             (addresses.length
                 ? addresses.map(function (a) {
@@ -579,6 +585,62 @@
                     if (NC.ui) NC.ui.toast('Signed out', 'info');
                     close();
                 });
+            });
+        });
+        bindPushToggle(root);
+    }
+
+    /* ---------------- push notifications toggle ---------------- */
+
+    function paintPushButton(btn, st) {
+        if (!btn) return;
+        if (!st) {
+            btn.textContent = 'Unavailable';
+            btn.disabled = true;
+            return;
+        }
+        if (st.permission === 'denied') {
+            btn.textContent = 'Blocked in browser';
+            btn.disabled = true;
+            btn.removeAttribute('data-on');
+            return;
+        }
+        btn.disabled = false;
+        if (st.subscribed && st.permission === 'granted') {
+            btn.textContent = 'On · Turn off';
+            btn.setAttribute('data-on', '1');
+        } else {
+            btn.textContent = 'Enable';
+            btn.removeAttribute('data-on');
+        }
+    }
+
+    function bindPushToggle(root) {
+        var btn = $('[data-push-toggle]', root);
+        if (!btn || !NC.push) return;
+
+        NC.push.status().then(function (st) {
+            paintPushButton(btn, st);
+        }).catch(function () {
+            paintPushButton(btn, null);
+        });
+
+        btn.addEventListener('click', function () {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            var wasOn = btn.getAttribute('data-on') === '1';
+            var action = wasOn ? NC.push.disable() : NC.push.enable();
+            action.then(function () {
+                return NC.push.status();
+            }).then(function (st) {
+                paintPushButton(btn, st);
+                if (NC.ui) {
+                    NC.ui.toast(st && st.subscribed ? 'Notifications enabled' : 'Notifications turned off',
+                        st && st.subscribed ? 'success' : 'info');
+                }
+            }).catch(function (err) {
+                btn.disabled = false;
+                if (NC.ui) NC.ui.toast((err && err.message) || 'Could not update notifications', 'error');
             });
         });
     }

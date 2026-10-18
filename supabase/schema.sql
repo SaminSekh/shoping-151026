@@ -65,6 +65,7 @@ create table if not exists public.users (
     last_visit timestamptz,
     banned     boolean not null default false,
     last_ip    text,
+    groups     jsonb not null default '[]'::jsonb,
     created_at timestamptz default now(),
     updated_at timestamptz default now()
 );
@@ -72,6 +73,12 @@ create table if not exists public.users (
 -- Upgrade an existing users table that predates the cart_removed column.
 alter table public.users
     add column if not exists cart_removed jsonb not null default '[]'::jsonb;
+
+-- Upgrade an existing users table that predates the shopper groups column.
+-- Groups are free-form labels (e.g. "premium", "best", "new") used by the
+-- admin panel to filter shoppers and push notifications to a whole group.
+alter table public.users
+    add column if not exists groups jsonb not null default '[]'::jsonb;
 
 -- Upgrade an existing users table that predates the visit tracking columns.
 alter table public.users
@@ -84,6 +91,10 @@ alter table public.users
     add column if not exists banned boolean not null default false;
 alter table public.users
     add column if not exists last_ip text;
+
+-- Upgrade an existing users table that predates the user activity history column.
+alter table public.users
+    add column if not exists activities jsonb not null default '[]'::jsonb;
 
 create index if not exists users_created_idx on public.users (created_at desc);
 create index if not exists users_phone_idx on public.users (phone);
@@ -119,6 +130,70 @@ create table if not exists public.reviews (
 
 create index if not exists reviews_product_idx on public.reviews (product_id);
 create index if not exists reviews_user_idx on public.reviews (user_id);
+
+-- ---------- visits (shopper & visitor IP tracking with activity history) ----------
+create table if not exists public.visits (
+    id            text primary key,
+    ip            text not null,
+    visit_count   integer not null default 1,
+    first_visit   timestamptz default now(),
+    last_visit    timestamptz default now(),
+    user_id       text,
+    user_name     text default '',
+    user_phone    text default '',
+    city          text default '',
+    region        text default '',
+    country       text default '',
+    org           text default '',
+    device        text default '',
+    actions_count integer not null default 0,
+    last_action   text default '',
+    last_action_at timestamptz default now(),
+    activities    jsonb not null default '[]'::jsonb,
+    created_at    timestamptz default now(),
+    updated_at    timestamptz default now()
+);
+
+create index if not exists visits_ip_idx on public.visits (ip);
+create index if not exists visits_last_visit_idx on public.visits (last_visit desc);
+create index if not exists visits_user_idx on public.visits (user_id);
+
+-- ---------- push_subscriptions (web push endpoints, one row per device) ----------
+-- The storefront subscribes a device to Web Push and stores the endpoint +
+-- encryption keys here. The send-push Edge Function reads these rows and
+-- delivers notifications. `endpoint` is the primary key: re-subscribing on
+-- the same device updates the existing row (and re-links it to the shopper).
+create table if not exists public.push_subscriptions (
+    endpoint   text primary key,
+    user_id    text,
+    p256dh     text not null,
+    auth       text not null,
+    ua         text default '',
+    created_at timestamptz default now(),
+    updated_at timestamptz default now()
+);
+
+create index if not exists push_subs_user_idx on public.push_subscriptions (user_id);
+
+-- ---------- notifications (in-store popups posted from the admin panel) ----------
+-- The admin "Notify" tab posts rows here instead of sending browser push.
+-- The storefront shows unseen notifications as a popup when a signed-in
+-- shopper opens the site. `target` is 'all', 'group' or 'user'; for
+-- 'group' the match is against users.groups, for 'user' against user_id.
+create table if not exists public.notifications (
+    id         text primary key,
+    title      text not null default '',
+    body       text not null default '',
+    url        text default '',
+    image      text default '',
+    target     text not null default 'all',
+    group_name text default '',
+    user_id    text default '',
+    created_at timestamptz default now()
+);
+
+create index if not exists notifications_created_idx on public.notifications (created_at desc);
+create index if not exists notifications_user_idx on public.notifications (user_id);
 
 -- ---------- profiles (one row per auth user) ----------
 create table if not exists public.profiles (
@@ -162,6 +237,9 @@ alter table public.profiles enable row level security;
 alter table public.users enable row level security;
 alter table public.reviews enable row level security;
 alter table public.bans enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.notifications enable row level security;
+alter table public.visits enable row level security;
 
 -- Public storefront can read products and settings.
 drop policy if exists "products_read" on public.products;
@@ -210,6 +288,24 @@ create policy "bans_all" on public.bans
 -- the anon key (same caveat as above).
 drop policy if exists "reviews_all" on public.reviews;
 create policy "reviews_all" on public.reviews
+    for all using (true) with check (true);
+
+-- Push subscriptions: the storefront (anon) registers a device and the
+-- admin panel can list them. Only the send-push Edge Function should read
+-- the keys for delivery (same caveat as above).
+drop policy if exists "push_subs_all" on public.push_subscriptions;
+create policy "push_subs_all" on public.push_subscriptions
+    for all using (true) with check (true);
+
+-- Notifications: the admin panel posts them and the storefront reads them
+-- (same caveat as above).
+drop policy if exists "notifications_all" on public.notifications;
+create policy "notifications_all" on public.notifications
+    for all using (true) with check (true);
+
+-- Visits: the storefront logs visits and the admin reads & manages them.
+drop policy if exists "visits_all" on public.visits;
+create policy "visits_all" on public.visits
     for all using (true) with check (true);
 
 -- Profiles are private: each signed-in user can only touch their own row.

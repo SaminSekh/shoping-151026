@@ -12,7 +12,9 @@
         settings: 'novacart_admin_settings',
         orders: 'novacart_admin_orders',
         users: 'novacart_admin_users',
-        bans: 'novacart_admin_bans'
+        bans: 'novacart_admin_bans',
+        pushSubs: 'novacart_admin_push_subs',
+        notifications: 'novacart_admin_notifications'
     };
 
     var STORE_ORDERS_KEY = 'novacart_orders';
@@ -20,6 +22,7 @@
     var REVIEWS_KEY = 'novacart_reviews';
     var BANS_KEY = 'novacart_bans';
     var VISITOR_IP_KEY = 'novacart_visitor_ip';
+    var VISITS_KEY = 'novacart_visits';
 
     var cfg = (window.NC_CONFIG || {});
     var supa = cfg.supabase || {};
@@ -587,6 +590,19 @@
         return out;
     }
 
+    function normalizeGroups(list) {
+        if (typeof list === 'string') list = list.split(',');
+        if (!Array.isArray(list)) return [];
+        var seen = {}, out = [];
+        list.forEach(function (g) {
+            var name = String(g == null ? '' : g).trim().toLowerCase().replace(/[^a-z0-9 _-]/g, '').slice(0, 24);
+            if (!name || seen[name]) return;
+            seen[name] = true;
+            out.push(name);
+        });
+        return out.slice(0, 20);
+    }
+
     function normalizeUser(user) {
         user = user || {};
         return {
@@ -602,6 +618,8 @@
             lastVisit: user.lastVisit || user.last_visit || null,
             banned: user.banned === true || user.banned === 'true',
             lastIp: String(user.lastIp || user.last_ip || '').trim(),
+            groups: normalizeGroups(user.groups),
+            activities: Array.isArray(user.activities) ? user.activities : [],
             createdAt: user.createdAt || user.created_at || new Date().toISOString(),
             updatedAt: new Date().toISOString()
         };
@@ -615,6 +633,8 @@
             password: user.password,
             addresses: user.addresses,
             cart: user.cart,
+            groups: user.groups,
+            activities: user.activities || [],
             created_at: user.createdAt || new Date().toISOString(),
             updated_at: new Date().toISOString()
         };
@@ -633,6 +653,8 @@
             lastVisit: row.last_visit,
             banned: row.banned,
             lastIp: row.last_ip,
+            groups: row.groups,
+            activities: row.activities,
             createdAt: row.created_at
         });
     }
@@ -709,22 +731,28 @@
     function saveUser(user) {
         var rec = normalizeUser(user);
         // Generic account saves (profile edits, password, cart) must not reset
-        // the visit counter. Cloud rows omit the column; local rows merge it.
+        // the visit counter or the shopper's groups. Cloud rows omit the
+        // columns; local rows merge them.
         var visitsProvided = user != null && (user.visits != null || user.lastVisit != null || user.last_visit != null);
+        var groupsProvided = user != null && user.groups != null;
         if (!isConfigured()) {
             var all = localUsers();
-            if (!visitsProvided) {
+            if (!visitsProvided || !groupsProvided) {
                 all.forEach(function (u) {
-                    if (u.id === rec.id) { rec.visits = u.visits; rec.lastVisit = u.lastVisit; }
+                    if (u.id !== rec.id) return;
+                    if (!visitsProvided) { rec.visits = u.visits; rec.lastVisit = u.lastVisit; }
+                    if (!groupsProvided) rec.groups = u.groups || [];
                 });
             }
             upsertUserLocal(all, rec);
             writeUsersLocal(all);
             return Promise.resolve(rec);
         }
+        var row = userToRow(rec);
+        if (!groupsProvided) delete row.groups;
         return rest('users', {
             method: 'POST',
-            body: userToRow(rec),
+            body: row,
             prefer: 'resolution=merge-duplicates,return=representation'
         }).then(function (rows) {
             return rows && rows[0] ? rowToUser(rows[0]) : rec;
@@ -984,17 +1012,90 @@
 
     // Best-effort public IP of the current visitor (needs a network round trip).
     function getVisitorIp() {
+        return getVisitorIpInfo().then(function (info) {
+            return (info && info.ip) || '';
+        });
+    }
+
+    // Geolocation + IP details for visitor tracking and admin display
+    function getVisitorIpInfo() {
         var cached = null;
-        try { cached = sessionStorage.getItem(VISITOR_IP_KEY); } catch (e) { }
-        if (cached) return Promise.resolve(cached);
-        return fetch('https://api.ipify.org?format=json', { cache: 'no-store' })
-            .then(function (res) { return res.ok ? res.json() : null; })
-            .then(function (data) {
-                var ip = data && data.ip ? String(data.ip).trim() : '';
-                if (ip) { try { sessionStorage.setItem(VISITOR_IP_KEY, ip); } catch (e) { } }
-                return ip;
-            })
-            .catch(function () { return ''; });
+        try { cached = JSON.parse(sessionStorage.getItem('novacart_visitor_ip_info') || 'null'); } catch (e) { }
+        if (cached && cached.ip) {
+            try { sessionStorage.setItem(VISITOR_IP_KEY, cached.ip); } catch (e) { }
+            return Promise.resolve(cached);
+        }
+
+        var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var timeoutId = controller ? setTimeout(function () { controller.abort(); }, 2500) : null;
+
+        return fetch('https://ipapi.co/json/', {
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined
+        })
+        .then(function (res) {
+            if (timeoutId) clearTimeout(timeoutId);
+            return res.ok ? res.json() : null;
+        })
+        .then(function (data) {
+            if (data && data.ip && !data.error) {
+                var info = {
+                    ip: String(data.ip).trim(),
+                    city: data.city || '',
+                    region: data.region || '',
+                    country: data.country_name || data.country || '',
+                    org: data.org || ''
+                };
+                try {
+                    sessionStorage.setItem('novacart_visitor_ip_info', JSON.stringify(info));
+                    sessionStorage.setItem(VISITOR_IP_KEY, info.ip);
+                } catch (e) { }
+                return info;
+            }
+            throw new Error('Fallback to ipify');
+        })
+        .catch(function () {
+            if (timeoutId) clearTimeout(timeoutId);
+            return fetch('https://api.ipify.org?format=json', { cache: 'no-store' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (d) {
+                    var ip = (d && d.ip) ? String(d.ip).trim() : '127.0.0.1';
+                    var info = { ip: ip, city: '', region: '', country: '', org: '' };
+                    try {
+                        sessionStorage.setItem('novacart_visitor_ip_info', JSON.stringify(info));
+                        sessionStorage.setItem(VISITOR_IP_KEY, ip);
+                    } catch (e) { }
+                    return info;
+                })
+                .catch(function () {
+                    var info = { ip: '127.0.0.1', city: 'Local Network', region: '', country: '', org: '' };
+                    try {
+                        sessionStorage.setItem('novacart_visitor_ip_info', JSON.stringify(info));
+                        sessionStorage.setItem(VISITOR_IP_KEY, info.ip);
+                    } catch (e) { }
+                    return info;
+                });
+        });
+    }
+
+    function getVisitorDevice() {
+        if (typeof navigator === 'undefined') return 'Desktop Browser';
+        var ua = navigator.userAgent || '';
+        var os = 'Desktop';
+        if (/android/i.test(ua)) os = 'Android';
+        else if (/iphone|ipad|ipod/i.test(ua)) os = 'iOS';
+        else if (/windows/i.test(ua)) os = 'Windows';
+        else if (/macintosh|mac os x/i.test(ua)) os = 'macOS';
+        else if (/linux/i.test(ua)) os = 'Linux';
+
+        var browser = 'Browser';
+        if (/edg/i.test(ua)) browser = 'Edge';
+        else if (/chrome|crios/i.test(ua)) browser = 'Chrome';
+        else if (/firefox|fxios/i.test(ua)) browser = 'Firefox';
+        else if (/safari/i.test(ua) && !/chrome/i.test(ua)) browser = 'Safari';
+        else if (/opr\//i.test(ua)) browser = 'Opera';
+
+        return os + ' · ' + browser;
     }
 
     // Returns the first ban matching the visitor (by IP, account id or mobile).
@@ -1012,6 +1113,779 @@
             });
             return hit;
         }).catch(function () { return null; });
+    }
+
+    /* ---------------- visits & activity tracking ---------------- */
+
+    function normalizeVisit(v) {
+        v = v || {};
+        var activities = Array.isArray(v.activities) ? v.activities : [];
+        return {
+            id: String(v.id || '').trim() || ('v_' + String(v.ip || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_')),
+            ip: String(v.ip || '').trim() || 'Unknown IP',
+            visitCount: Math.max(1, parseInt(v.visitCount || v.visit_count, 10) || 1),
+            firstVisit: v.firstVisit || v.first_visit || new Date().toISOString(),
+            lastVisit: v.lastVisit || v.last_visit || new Date().toISOString(),
+            userId: String(v.userId || v.user_id || '').trim(),
+            userName: String(v.userName || v.user_name || '').trim(),
+            userPhone: String(v.userPhone || v.user_phone || '').trim(),
+            city: String(v.city || '').trim(),
+            region: String(v.region || '').trim(),
+            country: String(v.country || '').trim(),
+            org: String(v.org || '').trim(),
+            device: String(v.device || '').trim(),
+            actionsCount: Math.max(activities.length, parseInt(v.actionsCount || v.actions_count, 10) || activities.length),
+            lastAction: String(v.lastAction || v.last_action || (activities[0] ? activities[0].title : '')).trim(),
+            lastActionAt: v.lastActionAt || v.last_action_at || (activities[0] ? activities[0].time : (v.lastVisit || new Date().toISOString())),
+            activities: activities
+        };
+    }
+
+    function visitToRow(v) {
+        return {
+            id: v.id,
+            ip: v.ip,
+            visit_count: v.visitCount || 1,
+            first_visit: v.firstVisit || new Date().toISOString(),
+            last_visit: v.lastVisit || new Date().toISOString(),
+            user_id: v.userId || null,
+            user_name: v.userName || '',
+            user_phone: v.userPhone || '',
+            city: v.city || '',
+            region: v.region || '',
+            country: v.country || '',
+            org: v.org || '',
+            device: v.device || '',
+            actions_count: v.actionsCount || (v.activities ? v.activities.length : 0),
+            last_action: v.lastAction || '',
+            last_action_at: v.lastActionAt || new Date().toISOString(),
+            activities: Array.isArray(v.activities) ? v.activities.slice(0, 150) : [],
+            created_at: v.firstVisit || new Date().toISOString(),
+            updated_at: new Date().toISOString()
+        };
+    }
+
+    function rowToVisit(row) {
+        if (!row) return null;
+        return normalizeVisit({
+            id: row.id,
+            ip: row.ip,
+            visitCount: row.visit_count,
+            firstVisit: row.first_visit,
+            lastVisit: row.last_visit,
+            userId: row.user_id,
+            userName: row.user_name,
+            userPhone: row.user_phone,
+            city: row.city,
+            region: row.region,
+            country: row.country,
+            org: row.org,
+            device: row.device,
+            actionsCount: row.actions_count,
+            lastAction: row.last_action,
+            lastActionAt: row.last_action_at,
+            activities: Array.isArray(row.activities) ? row.activities : []
+        });
+    }
+
+    function seedDefaultVisits() {
+        var now = Date.now();
+        var min = 60 * 1000;
+        var hr = 60 * min;
+        return [
+            {
+                id: 'v_103_24_120_45',
+                ip: '103.24.120.45',
+                visitCount: 4,
+                firstVisit: new Date(now - 3 * 24 * hr).toISOString(),
+                lastVisit: new Date(now - 12 * min).toISOString(),
+                userId: '',
+                userName: '',
+                userPhone: '',
+                city: 'Mumbai',
+                region: 'Maharashtra',
+                country: 'India',
+                org: 'Reliance Jio Infocomm',
+                device: 'Android · Chrome Mobile',
+                actionsCount: 7,
+                lastAction: 'Placed Order #ORD-8291 (Wireless Headphones · ₹2,499)',
+                lastActionAt: new Date(now - 12 * min).toISOString(),
+                activities: [
+                    {
+                        id: 'act_s1',
+                        type: 'order',
+                        title: 'Placed Order #ORD-8291',
+                        detail: 'Total: ₹2,499 · Items: 1 · Payment: Cash on Delivery',
+                        path: '#/order/ORD-8291',
+                        time: new Date(now - 12 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s2',
+                        type: 'coupon',
+                        title: 'Applied Promo Code',
+                        detail: 'Code: WELCOME15 (Saved ₹150)',
+                        path: '#/checkout',
+                        time: new Date(now - 14 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s3',
+                        type: 'checkout',
+                        title: 'Started Checkout',
+                        detail: 'Cart Subtotal: ₹2,499 · Delivery: FREE',
+                        path: '#/checkout',
+                        time: new Date(now - 16 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s4',
+                        type: 'cart',
+                        title: 'Added Product to Cart',
+                        detail: 'Wireless Noise-Cancelling Headphones · Qty: 1 · ₹2,499',
+                        path: '#/product/p1',
+                        time: new Date(now - 18 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s5',
+                        type: 'product_view',
+                        title: 'Viewed Product Details',
+                        detail: 'Wireless Noise-Cancelling Headphones (Electronics · ₹2,499)',
+                        path: '#/product/p1',
+                        time: new Date(now - 22 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s6',
+                        type: 'search',
+                        title: 'Searched Store',
+                        detail: 'Query: “headphones” (Found 4 matches)',
+                        path: '#/?q=headphones',
+                        time: new Date(now - 24 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s7',
+                        type: 'session_start',
+                        title: 'Started Browsing Session',
+                        detail: 'Landing page: Storefront Homepage',
+                        path: '#/',
+                        time: new Date(now - 25 * min).toISOString()
+                    }
+                ]
+            },
+            {
+                id: 'v_49_37_192_88',
+                ip: '49.37.192.88',
+                visitCount: 2,
+                firstVisit: new Date(now - 24 * hr).toISOString(),
+                lastVisit: new Date(now - 45 * min).toISOString(),
+                userId: 'u_user1',
+                userName: 'Sneha Rao',
+                userPhone: '9876543210',
+                city: 'Bengaluru',
+                region: 'Karnataka',
+                country: 'India',
+                org: 'Airtel Broadband',
+                device: 'iOS · Safari Mobile',
+                actionsCount: 5,
+                lastAction: 'Added Classic Leather Jacket to Cart',
+                lastActionAt: new Date(now - 45 * min).toISOString(),
+                activities: [
+                    {
+                        id: 'act_s8',
+                        type: 'cart',
+                        title: 'Added Product to Cart',
+                        detail: 'Classic Genuine Leather Jacket · Qty: 1 · ₹3,499',
+                        path: '#/product/p2',
+                        time: new Date(now - 45 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s9',
+                        type: 'wishlist',
+                        title: 'Saved to Wishlist',
+                        detail: 'Minimalist Rose Gold Watch (Accessories)',
+                        path: '#/product/p3',
+                        time: new Date(now - 50 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s10',
+                        type: 'product_view',
+                        title: 'Viewed Product Details',
+                        detail: 'Classic Genuine Leather Jacket (Fashion · ₹3,499)',
+                        path: '#/product/p2',
+                        time: new Date(now - 52 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s11',
+                        type: 'auth',
+                        title: 'Signed In to Account',
+                        detail: 'Shopper: Sneha Rao (+91 98765 43210)',
+                        path: '#/',
+                        time: new Date(now - 55 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s12',
+                        type: 'session_start',
+                        title: 'Started Browsing Session',
+                        detail: 'Landing page: Category Fashion',
+                        path: '#/?cat=fashion',
+                        time: new Date(now - 56 * min).toISOString()
+                    }
+                ]
+            },
+            {
+                id: 'v_122_161_48_12',
+                ip: '122.161.48.12',
+                visitCount: 1,
+                firstVisit: new Date(now - 2 * hr).toISOString(),
+                lastVisit: new Date(now - 105 * min).toISOString(),
+                userId: '',
+                userName: '',
+                userPhone: '',
+                city: 'New Delhi',
+                region: 'Delhi',
+                country: 'India',
+                org: 'Bharti Airtel Ltd.',
+                device: 'Windows · Chrome',
+                actionsCount: 4,
+                lastAction: 'Viewed Shopping Cart (1 item · ₹1,899)',
+                lastActionAt: new Date(now - 105 * min).toISOString(),
+                activities: [
+                    {
+                        id: 'act_s13',
+                        type: 'page_view',
+                        title: 'Viewed Shopping Cart',
+                        detail: '1 item in cart · Subtotal: ₹1,899',
+                        path: '#/cart',
+                        time: new Date(now - 105 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s14',
+                        type: 'cart',
+                        title: 'Added Product to Cart',
+                        detail: 'Breathable Running Shoes · Qty: 1 · ₹1,899',
+                        path: '#/product/p4',
+                        time: new Date(now - 110 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s15',
+                        type: 'product_view',
+                        title: 'Viewed Product Details',
+                        detail: 'Breathable Running Shoes (Footwear · ₹1,899)',
+                        path: '#/product/p4',
+                        time: new Date(now - 112 * min).toISOString()
+                    },
+                    {
+                        id: 'act_s16',
+                        type: 'session_start',
+                        title: 'Started Browsing Session',
+                        detail: 'Landing page: Storefront Homepage',
+                        path: '#/',
+                        time: new Date(now - 115 * min).toISOString()
+                    }
+                ]
+            }
+        ];
+    }
+
+    function localVisits() {
+        var initialized = false;
+        try { initialized = localStorage.getItem('novacart_visits_init') === '1'; } catch (e) { }
+        var list = readCache(VISITS_KEY, null);
+        if (list === null && !initialized) {
+            list = seedDefaultVisits();
+            try { localStorage.setItem('novacart_visits_init', '1'); } catch (e) { }
+            writeVisitsLocal(list);
+        }
+        return (list || []).map(normalizeVisit);
+    }
+
+    function writeVisitsLocal(list) {
+        writeCache(VISITS_KEY, list);
+        writeCache(CACHE.visits, list);
+    }
+
+    function listVisits() {
+        if (!isConfigured()) return Promise.resolve(localVisits());
+        return rest('visits?select=*&order=last_visit.desc').then(function (rows) {
+            if (!rows) return localVisits();
+            var visits = rows.map(rowToVisit);
+            writeVisitsLocal(visits);
+            return visits;
+        }).catch(function (err) {
+            console.warn('[backend] visit read failed, using local cache:', err.message || err);
+            return localVisits();
+        });
+    }
+
+    function saveVisit(visit) {
+        var rec = normalizeVisit(visit);
+        var all = localVisits();
+        var idx = -1;
+        for (var i = 0; i < all.length; i++) {
+            if (all[i].ip === rec.ip || all[i].id === rec.id) { idx = i; break; }
+        }
+        if (idx !== -1) all[idx] = rec;
+        else all.unshift(rec);
+        writeVisitsLocal(all);
+
+        if (!isConfigured()) return Promise.resolve(rec);
+        return rest('visits', {
+            method: 'POST',
+            body: visitToRow(rec),
+            prefer: 'resolution=merge-duplicates,return=representation'
+        }).then(function (rows) {
+            return rows && rows[0] ? rowToVisit(rows[0]) : rec;
+        }).catch(function (err) {
+            console.warn('[backend] visit save failed — run supabase/schema.sql if using cloud:', err.message || err);
+            return rec;
+        });
+    }
+
+    function deleteVisit(idOrIp) {
+        idOrIp = String(idOrIp || '').trim();
+        if (!idOrIp) return Promise.resolve();
+        var all = localVisits().filter(function (v) { return v.id !== idOrIp && v.ip !== idOrIp; });
+        writeVisitsLocal(all);
+        if (!isConfigured()) return Promise.resolve();
+        return rest('visits?or=(id.eq.' + encodeURIComponent(idOrIp) + ',ip.eq.' + encodeURIComponent(idOrIp) + ')', {
+            method: 'DELETE',
+            prefer: 'return=minimal'
+        }).catch(function (err) {
+            console.warn('[backend] visit delete failed:', err.message || err);
+        });
+    }
+
+    function clearVisits() {
+        try { localStorage.setItem('novacart_visits_init', '1'); } catch (e) { }
+        writeVisitsLocal([]);
+        if (!isConfigured()) return Promise.resolve();
+        return rest('visits?id=neq.empty', {
+            method: 'DELETE',
+            prefer: 'return=minimal'
+        }).catch(function (err) {
+            console.warn('[backend] visit clear failed:', err.message || err);
+        });
+    }
+
+    function recordVisitorSession(extra) {
+        extra = extra || {};
+        return getVisitorIpInfo().then(function (info) {
+            var ip = info.ip || '127.0.0.1';
+            var all = localVisits();
+            var existing = null;
+            for (var i = 0; i < all.length; i++) {
+                if (all[i].ip === ip) { existing = all[i]; break; }
+            }
+
+            var sessionId = '';
+            try { sessionId = sessionStorage.getItem('novacart_session_id'); } catch (e) { }
+            var isNewSession = !sessionId;
+            if (isNewSession) {
+                sessionId = 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+                try { sessionStorage.setItem('novacart_session_id', sessionId); } catch (e) { }
+            }
+
+            var nowIso = new Date().toISOString();
+            var user = extra.user || (window.NC && NC.auth && NC.auth.getUser ? NC.auth.getUser() : null);
+
+            if (!existing) {
+                existing = {
+                    id: 'v_' + ip.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                    ip: ip,
+                    visitCount: 1,
+                    firstVisit: nowIso,
+                    lastVisit: nowIso,
+                    userId: user ? user.id : '',
+                    userName: user ? (user.name || user.phone || '') : '',
+                    userPhone: user ? (user.phone || '') : '',
+                    city: info.city || '',
+                    region: info.region || '',
+                    country: info.country || '',
+                    org: info.org || '',
+                    device: getVisitorDevice(),
+                    actionsCount: 1,
+                    lastAction: 'Started session',
+                    lastActionAt: nowIso,
+                    activities: [
+                        {
+                            id: 'act_' + Date.now().toString(36) + '0',
+                            type: 'session_start',
+                            title: 'Entered Store',
+                            detail: 'Landing page: ' + (window.location.hash || '#/'),
+                            path: window.location.hash || '#/',
+                            time: nowIso
+                        }
+                    ]
+                };
+            } else {
+                if (isNewSession) {
+                    existing.visitCount = (existing.visitCount || 1) + 1;
+                }
+                existing.lastVisit = nowIso;
+                if (info.city && !existing.city) existing.city = info.city;
+                if (info.region && !existing.region) existing.region = info.region;
+                if (info.country && !existing.country) existing.country = info.country;
+                if (info.org && !existing.org) existing.org = info.org;
+                if (!existing.device) existing.device = getVisitorDevice();
+                if (user) {
+                    if (user.id) existing.userId = user.id;
+                    if (user.name) existing.userName = user.name;
+                    if (user.phone) existing.userPhone = user.phone;
+                }
+                if (isNewSession) {
+                    existing.activities = existing.activities || [];
+                    existing.activities.unshift({
+                        id: 'act_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+                        type: 'session_start',
+                        title: 'New Visit Session #' + existing.visitCount,
+                        detail: 'Returned to store at ' + (window.location.hash || '#/'),
+                        path: window.location.hash || '#/',
+                        time: nowIso
+                    });
+                    existing.actionsCount = (existing.actionsCount || 0) + 1;
+                    existing.lastAction = 'New visit session #' + existing.visitCount;
+                    existing.lastActionAt = nowIso;
+                }
+            }
+
+            return saveVisit(existing);
+        });
+    }
+
+    function logVisitorActivity(action) {
+        if (!action || !action.title) return Promise.resolve(null);
+        var ip = '';
+        try { ip = sessionStorage.getItem(VISITOR_IP_KEY) || ''; } catch (e) { }
+        if (!ip) {
+            try {
+                var cached = JSON.parse(sessionStorage.getItem('novacart_visitor_ip_info') || 'null');
+                if (cached && cached.ip) ip = cached.ip;
+            } catch (e) { }
+        }
+        if (!ip) ip = 'Current Visitor';
+
+        var all = localVisits();
+        var hit = null;
+        for (var i = 0; i < all.length; i++) {
+            if (all[i].ip === ip) { hit = all[i]; break; }
+        }
+
+        var nowIso = new Date().toISOString();
+        var user = (window.NC && NC.auth && NC.auth.getUser ? NC.auth.getUser() : null);
+
+        if (!hit) {
+            hit = {
+                id: 'v_' + ip.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                ip: ip,
+                visitCount: 1,
+                firstVisit: nowIso,
+                lastVisit: nowIso,
+                userId: user ? user.id : '',
+                userName: user ? (user.name || user.phone || '') : '',
+                userPhone: user ? (user.phone || '') : '',
+                city: '',
+                region: '',
+                country: '',
+                org: '',
+                device: getVisitorDevice(),
+                actionsCount: 0,
+                lastAction: '',
+                lastActionAt: nowIso,
+                activities: []
+            };
+        }
+
+        if (user) {
+            if (user.id) hit.userId = user.id;
+            if (user.name) hit.userName = user.name;
+            if (user.phone) hit.userPhone = user.phone;
+        }
+
+        hit.lastVisit = nowIso;
+        hit.lastAction = String(action.title + (action.detail ? ' — ' + action.detail : '')).slice(0, 150);
+        hit.lastActionAt = nowIso;
+        hit.actionsCount = (hit.actionsCount || 0) + 1;
+
+        var item = {
+            id: 'act_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+            type: action.type || 'action',
+            title: action.title,
+            detail: action.detail || '',
+            path: action.path || (typeof window !== 'undefined' ? window.location.hash : ''),
+            time: action.time || nowIso
+        };
+
+        hit.activities = hit.activities || [];
+        hit.activities.unshift(item);
+        if (hit.activities.length > 150) hit.activities.length = 150; // Keep newest 150
+
+        if (user && user.id) {
+            try {
+                var allU = localUsers();
+                var uHit = null;
+                for (var j = 0; j < allU.length; j++) {
+                    if (allU[j].id === user.id) { uHit = allU[j]; break; }
+                }
+                if (uHit) {
+                    uHit.activities = uHit.activities || [];
+                    uHit.activities.unshift(item);
+                    if (uHit.activities.length > 150) uHit.activities.length = 150;
+                    uHit.lastVisit = nowIso;
+                    writeUsersLocal(allU);
+                }
+            } catch (e) { }
+        }
+
+        return saveVisit(hit);
+    }
+
+    /* ---------------- push subscriptions (web push notifications) ---------------- */
+
+    function normalizePushSub(rec) {
+        rec = rec || {};
+        var keys = rec.keys || {};
+        return {
+            endpoint: String(rec.endpoint || '').trim(),
+            userId: String(rec.userId || rec.user_id || '').trim(),
+            p256dh: String(rec.p256dh || keys.p256dh || '').trim(),
+            auth: String(rec.auth || keys.auth || '').trim(),
+            ua: String(rec.ua || '').slice(0, 200),
+            createdAt: rec.createdAt || rec.created_at || new Date().toISOString()
+        };
+    }
+
+    function pushSubToRow(sub) {
+        return {
+            endpoint: sub.endpoint,
+            user_id: sub.userId || '',
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+            ua: sub.ua || '',
+            updated_at: new Date().toISOString()
+        };
+    }
+
+    function rowToPushSub(row) {
+        return normalizePushSub({
+            endpoint: row.endpoint,
+            userId: row.user_id,
+            p256dh: row.p256dh,
+            auth: row.auth,
+            ua: row.ua,
+            createdAt: row.created_at
+        });
+    }
+
+    function localPushSubs() {
+        return readCache(CACHE.pushSubs, []).map(normalizePushSub);
+    }
+
+    function writePushSubsLocal(list) {
+        writeCache(CACHE.pushSubs, list);
+    }
+
+    function savePushSubscription(rec) {
+        var sub = normalizePushSub(rec);
+        if (!sub.endpoint || !sub.p256dh || !sub.auth) {
+            return Promise.reject(new Error('Invalid push subscription'));
+        }
+        var store = function () {
+            var all = localPushSubs().filter(function (s) { return s.endpoint !== sub.endpoint; });
+            all.unshift(sub);
+            writePushSubsLocal(all);
+            return sub;
+        };
+        if (!isConfigured()) return Promise.resolve(store());
+        return rest('push_subscriptions', {
+            method: 'POST',
+            body: pushSubToRow(sub),
+            prefer: 'resolution=merge-duplicates,return=representation'
+        }).then(function (rows) {
+            return rows && rows[0] ? rowToPushSub(rows[0]) : sub;
+        }).catch(function (err) {
+            console.warn('[backend] push subscription save failed — run supabase/schema.sql so the push_subscriptions table exists:', err.message || err);
+            return store();
+        });
+    }
+
+    function deletePushSubscription(endpoint) {
+        endpoint = String(endpoint || '').trim();
+        if (!endpoint) return Promise.resolve();
+        var purge = function () {
+            writePushSubsLocal(localPushSubs().filter(function (s) { return s.endpoint !== endpoint; }));
+        };
+        if (!isConfigured()) {
+            purge();
+            return Promise.resolve();
+        }
+        return rest('push_subscriptions?endpoint=eq.' + encodeURIComponent(endpoint), {
+            method: 'DELETE',
+            prefer: 'return=minimal'
+        }).then(purge).catch(function (err) {
+            console.warn('[backend] push subscription delete failed:', err.message || err);
+            purge();
+        });
+    }
+
+    function listPushSubscriptions() {
+        if (!isConfigured()) return Promise.resolve(localPushSubs());
+        return rest('push_subscriptions?select=*&order=created_at.desc').then(function (rows) {
+            var subs = (rows || []).map(rowToPushSub);
+            writePushSubsLocal(subs);
+            return subs;
+        }).catch(function (err) {
+            console.warn('[backend] push subscription read failed, using local cache:', err.message || err);
+            return localPushSubs();
+        });
+    }
+
+    // Ask the send-push Edge Function to deliver a notification.
+    // payload: { target: 'all' | 'user', userId, title, body, url, tag, image }
+    function sendPush(payload) {
+        payload = payload || {};
+        var push = cfg.push || {};
+        var endpoint = String(push.sendEndpoint || '').trim();
+        if (!endpoint && isConfigured()) {
+            endpoint = String(supa.url).replace(/\/+$/, '') + '/functions/v1/send-push';
+        }
+        if (!endpoint) {
+            return Promise.reject(new Error('Push is not configured — add your Supabase keys in js/connect.js'));
+        }
+        var headers = {
+            apikey: supa.anonKey,
+            // Valid JWT (the public anon key) so the Supabase gateway lets the
+            // request through even when the function enforces JWT verification.
+            Authorization: 'Bearer ' + supa.anonKey,
+            'Content-Type': 'application/json'
+        };
+        // The shared secret rides in the query string: the gateway's standard
+        // CORS allow-list covers apikey/authorization/content-type but not
+        // custom headers, so a custom header would make browser preflights
+        // fail. The function checks ?psecret= (or the x-push-secret header).
+        if (push.sendSecret) {
+            endpoint += (endpoint.indexOf('?') === -1 ? '?' : '&') +
+                'psecret=' + encodeURIComponent(push.sendSecret);
+        }
+        return fetch(endpoint, {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify(payload)
+        }).then(function (res) {
+            return res.text().then(function (text) {
+                var json = null;
+                try { json = text ? JSON.parse(text) : null; } catch (e) { }
+                if (!res.ok) {
+                    var msg = (json && (json.error || json.message)) || text || ('HTTP ' + res.status);
+                    throw new Error(msg);
+                }
+                return json || { ok: true };
+            });
+        });
+    }
+
+    /* ---------------- notifications (in-store popups) ---------------- */
+
+    function normalizeNotification(rec) {
+        rec = rec || {};
+        var target = String(rec.target || 'all').toLowerCase();
+        if (target !== 'user' && target !== 'group') target = 'all';
+        return {
+            id: String(rec.id || '').trim() || ('n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+            title: String(rec.title || '').trim(),
+            body: String(rec.body || '').trim(),
+            url: String(rec.url || '').trim(),
+            image: String(rec.image || '').trim(),
+            target: target,
+            group: String(rec.group || rec.group_name || '').trim().toLowerCase(),
+            userId: String(rec.userId || rec.user_id || '').trim(),
+            createdAt: rec.createdAt || rec.created_at || new Date().toISOString()
+        };
+    }
+
+    function notificationToRow(n) {
+        return {
+            id: n.id,
+            title: n.title,
+            body: n.body,
+            url: n.url,
+            image: n.image,
+            target: n.target,
+            group_name: n.group,
+            user_id: n.userId,
+            created_at: n.createdAt
+        };
+    }
+
+    function rowToNotification(row) {
+        return normalizeNotification({
+            id: row.id,
+            title: row.title,
+            body: row.body,
+            url: row.url,
+            image: row.image,
+            target: row.target,
+            group_name: row.group_name,
+            user_id: row.user_id,
+            created_at: row.created_at
+        });
+    }
+
+    function localNotifications() {
+        return readCache(CACHE.notifications, []).map(normalizeNotification);
+    }
+
+    function writeNotificationsLocal(list) {
+        writeCache(CACHE.notifications, list);
+    }
+
+    function listNotifications() {
+        if (!isConfigured()) return Promise.resolve(localNotifications());
+        return rest('notifications?select=*&order=created_at.desc&limit=200').then(function (rows) {
+            var items = (rows || []).map(rowToNotification);
+            writeNotificationsLocal(items);
+            return items;
+        }).catch(function (err) {
+            console.warn('[backend] notification read failed, using local cache — run supabase/schema.sql so the notifications table exists:', err.message || err);
+            return localNotifications();
+        });
+    }
+
+    function saveNotification(rec) {
+        var n = normalizeNotification(rec);
+        if (!n.title) return Promise.reject(new Error('A notification title is required'));
+        var store = function () {
+            var all = localNotifications().filter(function (x) { return x.id !== n.id; });
+            all.unshift(n);
+            writeNotificationsLocal(all);
+            return n;
+        };
+        if (!isConfigured()) return Promise.resolve(store());
+        return rest('notifications', {
+            method: 'POST',
+            body: notificationToRow(n),
+            prefer: 'resolution=merge-duplicates,return=representation'
+        }).then(function (rows) {
+            return rows && rows[0] ? rowToNotification(rows[0]) : n;
+        }).catch(function (err) {
+            console.warn('[backend] notification save failed — run supabase/schema.sql so the notifications table exists:', err.message || err);
+            return store();
+        });
+    }
+
+    function deleteNotification(id) {
+        id = String(id || '').trim();
+        if (!id) return Promise.resolve();
+        var purge = function () {
+            writeNotificationsLocal(localNotifications().filter(function (n) { return n.id !== id; }));
+        };
+        if (!isConfigured()) {
+            purge();
+            return Promise.resolve();
+        }
+        return rest('notifications?id=eq.' + encodeURIComponent(id), {
+            method: 'DELETE',
+            prefer: 'return=minimal'
+        }).then(purge).catch(function (err) {
+            console.warn('[backend] notification delete failed:', err.message || err);
+            purge();
+        });
     }
 
     /* ---------------- settings ---------------- */
@@ -1697,6 +2571,15 @@
         getVisitorIp: getVisitorIp,
         checkBan: checkBan,
         localBans: localBans,
+        savePushSubscription: savePushSubscription,
+        deletePushSubscription: deletePushSubscription,
+        listPushSubscriptions: listPushSubscriptions,
+        sendPush: sendPush,
+        localPushSubs: localPushSubs,
+        listNotifications: listNotifications,
+        saveNotification: saveNotification,
+        deleteNotification: deleteNotification,
+        localNotifications: localNotifications,
         getSettings: getSettings,
         loadSettings: loadSettings,
         saveSettings: saveSettings,
@@ -1712,6 +2595,15 @@
         applyRecords: applyRecords,
         uploadImage: uploadImage,
         localRecords: localRecords,
+        listVisits: listVisits,
+        saveVisit: saveVisit,
+        deleteVisit: deleteVisit,
+        clearVisits: clearVisits,
+        recordVisitorSession: recordVisitorSession,
+        logVisitorActivity: logVisitorActivity,
+        getVisitorIpInfo: getVisitorIpInfo,
+        getVisitorDevice: getVisitorDevice,
+        localVisits: localVisits,
         resetLocal: function () {
             try {
                 localStorage.removeItem(CACHE.products);
@@ -1719,8 +2611,13 @@
                 localStorage.removeItem(CACHE.orders);
                 localStorage.removeItem(CACHE.users);
                 localStorage.removeItem(CACHE.bans);
+                localStorage.removeItem(CACHE.pushSubs);
+                localStorage.removeItem(CACHE.notifications);
+                localStorage.removeItem(CACHE.visits);
                 localStorage.removeItem(BANS_KEY);
                 localStorage.removeItem(REVIEWS_KEY);
+                localStorage.removeItem(VISITS_KEY);
+                localStorage.removeItem('novacart_visits_init');
             } catch (e) { }
         },
         bootstrapStore: bootstrapStore

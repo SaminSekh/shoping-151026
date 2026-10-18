@@ -1,0 +1,16 @@
+# Supabase project configuration.
+# https://supabase.com/docs/guides/local-development/cli/config
+
+project_id = "shopping-site"
+
+[functions.send-push]
+# The send-push function authenticates callers with the x-push-secret header
+# (see supabase/functions/send-push/index.ts) instead of a JWT, so browser
+# CORS preflights — which never carry an Authorization header — are allowed
+# to reach the function.
+verify_jwt = false
+
+# The same code is currently deployed from the dashboard under the default
+# slug "super-function"; keep both entries aligned if you rename either one.
+[functions.super-function]
+verify_jwt = false

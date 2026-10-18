@@ -35,6 +35,8 @@
     var connectSupabase = connect.supabase || {};
     var connectImgbb = connect.imgbb || {};
     var connectAuth = connect.auth || {};
+    var connectPush = connect.push || {};
+    var connectFirebase = connect.firebase || {};
 
     window.NC_CONFIG = {
         supabase: {
@@ -51,6 +53,27 @@
             // otherwise they live in this browser only.
             required: connectAuth.required === true, // true = block until signed in
             domain: connectAuth.domain || 'phone.novacart.local'
+        },
+        push: {
+            // Web Push (VAPID). Public key only — the private key lives in the
+            // send-push Edge Function's VAPID_PRIVATE_KEY secret.
+            vapidPublicKey: connectPush.vapidPublicKey || '',
+            // Optional override for the send endpoint; defaults to
+            // <supabase.url>/functions/v1/send-push.
+            sendEndpoint: connectPush.sendEndpoint || '',
+            // Shared secret sent as x-push-secret when the admin panel asks
+            // the Edge Function to deliver a notification.
+            sendSecret: connectPush.sendSecret || ''
+        },
+        firebase: {
+            apiKey: connectFirebase.apiKey || '',
+            authDomain: connectFirebase.authDomain || '',
+            projectId: connectFirebase.projectId || '',
+            storageBucket: connectFirebase.storageBucket || '',
+            messagingSenderId: connectFirebase.messagingSenderId || '',
+            appId: connectFirebase.appId || '',
+            measurementId: connectFirebase.measurementId || '',
+            vapidKey: connectFirebase.vapidKey || ''
         }
     };
 })();

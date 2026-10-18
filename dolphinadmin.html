@@ -9,7 +9,7 @@
     <meta name="googlebot" content="noindex, nofollow">
     <link rel="icon" href="assets/icon-192.png" type="image/png">
     <link rel="stylesheet" href="css/style.css?v=2">
-    <link rel="stylesheet" href="css/admin.css?v=6">
+    <link rel="stylesheet" href="css/admin.css?v=8">
     <script>
         (function () {
             try {
@@ -95,6 +95,12 @@
                 <path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                     stroke-linejoin="round" />
             </symbol>
+            <symbol id="ai-bell" viewBox="0 0 24 24">
+                <path d="M6 10a6 6 0 0 1 12 0c0 4 1.5 5.5 1.5 5.5h-15S6 14 6 10Z" fill="none" stroke="currentColor"
+                    stroke-width="2" stroke-linejoin="round" />
+                <path d="M10 18.5a2.2 2.2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" />
+            </symbol>
             <symbol id="ai-eye" viewBox="0 0 24 24">
                 <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" fill="none"
                     stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
@@ -129,6 +135,14 @@
                 <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" />
                 <path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z" fill="none" stroke="currentColor"
                     stroke-width="2" />
+            </symbol>
+            <symbol id="ai-history" viewBox="0 0 24 24">
+                <path d="M12 8v4l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                <path d="M3.05 11a9 9 0 1 1 .5 4m-.55-9.5v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </symbol>
+            <symbol id="ai-copy" viewBox="0 0 24 24">
+                <rect x="9" y="9" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
             </symbol>
         </defs>
     </svg>
@@ -175,6 +189,8 @@
                 <button class="admin-tab" type="button" data-tab="products">Products</button>
                 <button class="admin-tab active" type="button" data-tab="orders">Orders</button>
                 <button class="admin-tab" type="button" data-tab="users">Users</button>
+                <button class="admin-tab" type="button" data-tab="notify">Notify</button>
+                <button class="admin-tab" type="button" data-tab="visit">Visit</button>
                 <button class="admin-tab" type="button" data-tab="appearance">Appearance</button>
                 <button class="admin-tab" type="button" data-tab="security">Security</button>
                 <button class="admin-tab" type="button" data-tab="data">Data</button>
@@ -246,6 +262,7 @@
                         <input class="input" type="search" id="userSearch" placeholder="Search by name, mobile or id…">
                     </div>
                     <label class="select-all"><input type="checkbox" data-select-all="users">Select all</label>
+                    <button class="btn btn-outline btn-sm bulk-group" type="button" data-bulk-group="users" hidden>Groups</button>
                     <button class="btn btn-outline btn-danger btn-sm bulk-delete" type="button" data-bulk-delete="users" hidden>Delete selected</button>
                     <div class="admin-toolbar-right">
                         <span class="muted" id="userCount"></span>
@@ -273,6 +290,12 @@
                             <option value="no">No orders</option>
                         </select>
                     </label>
+                    <label class="filter-field"><span>Group</span>
+                        <select class="input" id="userGroup">
+                            <option value="all">All groups</option>
+                            <option value="none">No group</option>
+                        </select>
+                    </label>
                     <label class="filter-field"><span>Sort by</span>
                         <select class="input" id="userSort">
                             <option value="newest">Newest first</option>
@@ -280,14 +303,180 @@
                             <option value="name-asc">Name A–Z</option>
                             <option value="orders">Most orders</option>
                             <option value="visits">Most visits</option>
+                            <option value="actions">Most actions logged</option>
                             <option value="cart">Most in cart (not purchased)</option>
                             <option value="removed">Most removed from cart</option>
                         </select>
                     </label>
                     <button class="btn btn-ghost btn-sm filter-clear" type="button" data-clear="user">Clear filters</button>
                 </div>
+                <div class="admin-filters bulk-group-bar" id="bulkGroupBar" hidden>
+                    <span class="muted bulk-group-count" id="bulkGroupCount"></span>
+                    <label class="filter-field"><span>Action</span>
+                        <select class="input" id="bulkGroupOp">
+                            <option value="add">Add to group</option>
+                            <option value="remove">Remove from group</option>
+                        </select>
+                    </label>
+                    <label class="filter-field"><span>Group</span>
+                        <select class="input" id="bulkGroupPick"></select>
+                    </label>
+                    <button class="btn btn-primary btn-sm" type="button" id="bulkGroupApply">Apply</button>
+                    <button class="btn btn-ghost btn-sm" type="button" id="bulkGroupCancel">Cancel</button>
+                </div>
                 <div class="user-list" id="userList"></div>
                 <div class="pager" id="userPager" hidden></div>
+            </section>
+
+            <!-- ---------- NOTIFY (in-store popups) ---------- -->
+            <section class="admin-panel" data-panel="notify">
+                <form class="panel-form" id="pushForm">
+                    <h2>Post a notification</h2>
+                    <p class="muted" id="pushSubCount">Checking notifications…</p>
+
+                    <label class="field"><span>Title</span>
+                        <input class="input" id="pushTitle" maxlength="80" placeholder="Flat 20% off today" required></label>
+                    <label class="field"><span>Message</span>
+                        <textarea class="input" id="pushBody" rows="2" maxlength="220"
+                            placeholder="Tap to shop the offer before it ends."></textarea></label>
+                    <div class="form-grid two">
+                        <label class="field"><span>Open when tapped</span>
+                            <input class="input" id="pushUrl" placeholder="#/orders or #/ or https://…"></label>
+                        <label class="field"><span>Show to</span>
+                            <select class="input" id="pushTarget">
+                                <option value="all">All members</option>
+                                <option value="group">A member group…</option>
+                                <option value="user">One shopper…</option>
+                            </select></label>
+                    </div>
+                    <label class="field" id="pushGroupWrap" hidden><span>Group</span>
+                        <select class="input" id="pushGroup"></select></label>
+                    <label class="field" id="pushUserWrap" hidden><span>Shopper</span>
+                        <select class="input" id="pushUser"></select></label>
+
+                    <div class="panel-actions">
+                        <button class="btn btn-primary" type="submit" id="pushSendBtn">
+                            <svg class="icon" aria-hidden="true"><use href="#ai-bell"></use></svg>Post notification
+                        </button>
+                    </div>
+                    <p class="hint">Notifications are shown as a popup when a signed-in shopper opens the store — no
+                        browser permission needed. Order status changes are posted automatically to that order's shopper.
+                        Put shoppers into groups (e.g. premium, best, new) from the Users tab, then post one notification
+                        to a whole group here. Links like <b>#/orders</b>, <b>#/?cat=electronics</b> or a full
+                        <b>https://…</b> address open when the shopper taps <b>View</b>.</p>
+
+                    <div class="notify-fcm-card" style="margin-top:var(--sp-4);padding:var(--sp-3) var(--sp-4);background:var(--surface-2, rgba(255,255,255,0.03));border:1px solid var(--border);border-radius:var(--r);">
+                        <div style="display:flex;align-items:center;gap:var(--sp-2);margin-bottom:var(--sp-1);">
+                            <svg class="icon" aria-hidden="true" style="color:#f59e0b"><use href="#ai-bell"></use></svg>
+                            <b style="font-size:.88rem;">Firebase Cloud Messaging (Web Push)</b>
+                        </div>
+                        <p class="muted" style="margin:0 0 var(--sp-2);font-size:.82rem;line-height:1.5;">
+                            To send push notifications directly to shoppers' phones &amp; computers even when the store tab is closed, paste your Firebase keys in <code>js/connect.js</code> and create broadcast campaigns directly in the Firebase Console.
+                        </p>
+                        <a href="https://console.firebase.google.com" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" style="font-size:.8rem;padding:4px 10px;">
+                            Open Firebase Console &rarr;
+                        </a>
+                    </div>
+                </form>
+
+                <div class="notify-history">
+                    <h3>Posted notifications</h3>
+                    <div id="notifyList" class="notify-list"></div>
+                </div>
+            </section>
+
+            <!-- ---------- VISIT ---------- -->
+            <section class="admin-panel" data-panel="visit">
+                <div class="visit-kpis">
+                    <div class="visit-kpi-card">
+                        <span class="vk-icon bg-brand"><svg class="icon" aria-hidden="true"><use href="#ai-eye"></use></svg></span>
+                        <div class="vk-data">
+                            <b id="visitTotalVisits">0</b>
+                            <span>Total Visits</span>
+                        </div>
+                    </div>
+                    <div class="visit-kpi-card">
+                        <span class="vk-icon bg-globe"><svg class="icon" aria-hidden="true"><use href="#ai-globe"></use></svg></span>
+                        <div class="vk-data">
+                            <b id="visitUniqueIps">0</b>
+                            <span>Unique IPs</span>
+                        </div>
+                    </div>
+                    <div class="visit-kpi-card">
+                        <span class="vk-icon bg-success"><svg class="icon" aria-hidden="true"><use href="#ai-spark"></use></svg></span>
+                        <div class="vk-data">
+                            <b id="visitActiveToday">0</b>
+                            <span>Active Today</span>
+                        </div>
+                    </div>
+                    <div class="visit-kpi-card">
+                        <span class="vk-icon bg-warning"><svg class="icon" aria-hidden="true"><use href="#ai-history"></use></svg></span>
+                        <div class="vk-data">
+                            <b id="visitTotalActions">0</b>
+                            <span>Actions Recorded</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="admin-toolbar">
+                    <div class="admin-search">
+                        <svg class="icon" aria-hidden="true"><use href="#ai-search"></use></svg>
+                        <input class="input" type="search" id="visitSearch" placeholder="Search by IP, city, user, mobile, action…">
+                    </div>
+                    <div class="admin-toolbar-right">
+                        <span class="muted" id="visitCount"></span>
+                        <button class="btn btn-outline btn-sm" type="button" id="visitExportBtn">
+                            <svg class="icon" aria-hidden="true"><use href="#ai-download"></use></svg>Export
+                        </button>
+                        <button class="btn btn-outline btn-sm" type="button" id="visitRefreshBtn">
+                            <svg class="icon" aria-hidden="true"><use href="#ai-refresh"></use></svg>Refresh
+                        </button>
+                        <button class="btn btn-outline btn-danger btn-sm" type="button" id="visitClearBtn">
+                            <svg class="icon" aria-hidden="true"><use href="#ai-trash"></use></svg>Clear logs
+                        </button>
+                    </div>
+                </div>
+
+                <div class="admin-filters" id="visitAdvanced">
+                    <label class="filter-field"><span>Period</span>
+                        <select class="input" id="visitDate">
+                            <option value="all">All time</option>
+                            <option value="today">Today</option>
+                            <option value="7">Last 7 days</option>
+                            <option value="30">Last 30 days</option>
+                        </select>
+                    </label>
+                    <label class="filter-field"><span>Visitor type</span>
+                        <select class="input" id="visitType">
+                            <option value="all">All visitors</option>
+                            <option value="user">Registered shoppers</option>
+                            <option value="guest">Guest visitors</option>
+                        </select>
+                    </label>
+                    <label class="filter-field"><span>Activity filter</span>
+                        <select class="input" id="visitActivity">
+                            <option value="all">All activities</option>
+                            <option value="order">Placed orders</option>
+                            <option value="cart">Cart activity</option>
+                            <option value="product_view">Product views</option>
+                            <option value="search">Search queries</option>
+                            <option value="coupon">Coupon used</option>
+                        </select>
+                    </label>
+                    <label class="filter-field"><span>Sort by</span>
+                        <select class="input" id="visitSort">
+                            <option value="newest">Most recent visit</option>
+                            <option value="visits">Most visits</option>
+                            <option value="actions">Most actions inside site</option>
+                            <option value="oldest">First seen (oldest)</option>
+                            <option value="ip">IP address</option>
+                        </select>
+                    </label>
+                    <button class="btn btn-ghost btn-sm filter-clear" type="button" data-clear="visit">Clear filters</button>
+                </div>
+
+                <div class="visit-list" id="visitList"></div>
+                <div class="pager" id="visitPager" hidden></div>
             </section>
 
             <!-- ---------- PRODUCTS ---------- -->
@@ -695,12 +884,30 @@
         </div>
     </div>
 
+    <!-- ===================== VISIT ACTIVITY HISTORY ===================== -->
+    <div class="modal" id="visitModal" hidden>
+        <div class="modal-scrim" data-close-visit></div>
+        <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="visitModalTitle">
+            <div class="modal-head">
+                <div>
+                    <h2 id="visitModalTitle">Visitor Activity Trail</h2>
+                    <p class="muted" id="visitModalSubtitle" style="font-size:0.85rem;margin-top:2px"></p>
+                </div>
+                <button class="icon-btn" type="button" data-close-visit aria-label="Close">
+                    <svg class="icon" aria-hidden="true"><use href="#ai-close"></use></svg>
+                </button>
+            </div>
+            <div class="modal-body" id="visitModalBody"></div>
+            <div class="pager" id="visitModalPager" hidden></div>
+        </div>
+    </div>
+
     <script>window.NC = window.NC || {};</script>
     <script src="js/connect.js"></script>
     <script src="js/config.js"></script>
     <script src="js/data.js"></script>
     <script src="js/backend.js"></script>
-    <script src="js/admin.js?v=10"></script>
+    <script src="js/admin.js?v=13"></script>
 </body>
 
 </html>

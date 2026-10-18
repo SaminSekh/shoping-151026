@@ -39,6 +39,8 @@
         bindNetwork();
         stampYear();
         initPwa();
+        initNotify();
+        initVisitorTracking();
 
         NC.router.on(onRoute);
         NC.router.start();
@@ -335,6 +337,214 @@
         });
 
         updateTabbar(parsed.path);
+        trackNavigation(parsed);
+    }
+
+    /* ---------------- visitor activity tracking ---------------- */
+
+    var lastTrackedPath = null;
+    var lastTrackedUser = null;
+
+    function initVisitorTracking() {
+        if (!NC.backend || !NC.backend.recordVisitorSession) return;
+
+        // 1. Record session & count visit
+        NC.backend.recordVisitorSession().catch(function () { });
+
+        // 2. Track store actions
+        if (NC.store && NC.store.subscribe) {
+            NC.store.subscribe(function (reason, payload) {
+                payload = payload || {};
+                try {
+                    if (reason === 'cart:add') {
+                        var p = (NC.data && NC.data.byId) ? NC.data.byId(payload.id) : null;
+                        NC.backend.logVisitorActivity({
+                            type: 'cart',
+                            title: 'Added Item to Cart',
+                            detail: p ? (p.name + ' (₹' + p.price + ')') : ('Item #' + payload.id),
+                            path: window.location.hash || '#/'
+                        });
+                    } else if (reason === 'cart:remove') {
+                        NC.backend.logVisitorActivity({
+                            type: 'cart',
+                            title: 'Removed Item from Cart',
+                            detail: 'Item / variant: ' + (payload.key || ''),
+                            path: window.location.hash || '#/'
+                        });
+                    } else if (reason === 'cart:qty') {
+                        NC.backend.logVisitorActivity({
+                            type: 'cart',
+                            title: 'Changed Cart Quantity',
+                            detail: 'Item: ' + (payload.key || '') + ' · New Qty: ' + payload.qty,
+                            path: window.location.hash || '#/'
+                        });
+                    } else if (reason === 'cart:clear') {
+                        NC.backend.logVisitorActivity({
+                            type: 'cart',
+                            title: 'Cleared Shopping Cart',
+                            detail: 'All items removed',
+                            path: window.location.hash || '#/'
+                        });
+                    } else if (reason === 'wishlist:toggle') {
+                        var pw = (NC.data && NC.data.byId) ? NC.data.byId(payload.id) : null;
+                        var name = pw ? pw.name : ('Item #' + payload.id);
+                        NC.backend.logVisitorActivity({
+                            type: 'wishlist',
+                            title: payload.added ? 'Saved to Wishlist' : 'Removed from Wishlist',
+                            detail: name,
+                            path: window.location.hash || '#/'
+                        });
+                    } else if (reason === 'coupon:apply') {
+                        NC.backend.logVisitorActivity({
+                            type: 'coupon',
+                            title: 'Applied Coupon Code',
+                            detail: 'Code: ' + (payload.code || ''),
+                            path: '#/checkout'
+                        });
+                    } else if (reason === 'coupon:clear') {
+                        NC.backend.logVisitorActivity({
+                            type: 'coupon',
+                            title: 'Removed Coupon Code',
+                            detail: 'Coupon code cleared',
+                            path: '#/checkout'
+                        });
+                    } else if (reason === 'order:placed') {
+                        var ord = payload.order || {};
+                        var ordTotal = ord.totals ? ord.totals.total : 0;
+                        var ordLines = ord.lines ? ord.lines.length : 0;
+                        NC.backend.logVisitorActivity({
+                            type: 'order',
+                            title: 'Placed Order #' + (ord.id || ''),
+                            detail: 'Amount: ₹' + ordTotal + ' · Items: ' + ordLines + ' · Payment: Cash on Delivery',
+                            path: '#/order/' + (ord.id || '')
+                        });
+                    }
+                } catch (e) {
+                    console.warn('[app] visitor activity logging error:', e);
+                }
+            });
+        }
+
+        // 3. Track auth sign-in / changes
+        if (NC.auth && NC.auth.onChange) {
+            NC.auth.onChange(function () {
+                try {
+                    var snap = NC.auth.snapshot ? NC.auth.snapshot() : null;
+                    var user = snap && snap.user;
+                    var uId = user ? user.id : '';
+                    if (uId && uId !== lastTrackedUser) {
+                        lastTrackedUser = uId;
+                        var name = (snap.profile && snap.profile.name) || user.phone || 'Shopper';
+                        NC.backend.logVisitorActivity({
+                            type: 'auth',
+                            title: 'Signed In to Account',
+                            detail: 'User: ' + name + (user.phone ? ' (' + user.phone + ')' : ''),
+                            path: window.location.hash || '#/'
+                        });
+                        NC.backend.recordVisitorSession({ user: user }).catch(function () { });
+                    }
+                } catch (e) { }
+            });
+        }
+    }
+
+    function trackNavigation(parsed) {
+        if (!NC.backend || !NC.backend.logVisitorActivity) return;
+        if (lastTrackedPath === parsed.raw) return;
+        lastTrackedPath = parsed.raw;
+
+        try {
+            var path = parsed.path;
+            var query = parsed.query || {};
+
+            if (path === '/') {
+                if (query.q) {
+                    NC.backend.logVisitorActivity({
+                        type: 'search',
+                        title: 'Searched Products',
+                        detail: 'Query: “' + query.q + '”',
+                        path: parsed.raw
+                    });
+                } else if (query.cat) {
+                    var catObj = null;
+                    if (NC.data && NC.data.categories) {
+                        NC.data.categories().forEach(function (c) { if (c.slug === query.cat) catObj = c; });
+                    }
+                    NC.backend.logVisitorActivity({
+                        type: 'category',
+                        title: 'Browsed Category',
+                        detail: 'Category: ' + (catObj ? catObj.name : query.cat),
+                        path: parsed.raw
+                    });
+                } else {
+                    NC.backend.logVisitorActivity({
+                        type: 'page_view',
+                        title: 'Visited Home Page',
+                        detail: 'Exploring homepage catalog and featured deals',
+                        path: '#/'
+                    });
+                }
+            } else if (path.indexOf('/product/') === 0) {
+                var pId = path.split('/')[2] || '';
+                var p = (NC.data && NC.data.byId) ? NC.data.byId(pId) : null;
+                NC.backend.logVisitorActivity({
+                    type: 'product_view',
+                    title: 'Viewed Product Details',
+                    detail: p ? (p.name + ' · ₹' + p.price + (p.category ? ' · ' + p.category : '')) : ('Product #' + pId),
+                    path: parsed.raw
+                });
+            } else if (path === '/cart') {
+                var cartItems = (NC.store && NC.store.getCart) ? NC.store.getCart() : [];
+                var totals = (NC.store && NC.store.getTotals) ? NC.store.getTotals() : {};
+                NC.backend.logVisitorActivity({
+                    type: 'cart',
+                    title: 'Viewed Shopping Cart',
+                    detail: cartItems.length + ' item(s) · Subtotal: ₹' + (totals.subtotal || 0),
+                    path: '#/cart'
+                });
+            } else if (path === '/checkout') {
+                var cTotals = (NC.store && NC.store.getTotals) ? NC.store.getTotals() : {};
+                NC.backend.logVisitorActivity({
+                    type: 'checkout',
+                    title: 'Initiated Checkout',
+                    detail: 'Checkout total: ₹' + (cTotals.total || 0),
+                    path: '#/checkout'
+                });
+            } else if (path === '/orders') {
+                NC.backend.logVisitorActivity({
+                    type: 'orders',
+                    title: 'Viewed My Orders',
+                    detail: 'Checking order history and delivery statuses',
+                    path: '#/orders'
+                });
+            } else if (path.indexOf('/order/') === 0) {
+                var ordId = path.split('/')[2] || '';
+                NC.backend.logVisitorActivity({
+                    type: 'orders',
+                    title: 'Viewed Order Details',
+                    detail: 'Viewing order #' + ordId,
+                    path: parsed.raw
+                });
+            } else if (path === '/wishlist') {
+                var wl = (NC.store && NC.store.getWishlist) ? NC.store.getWishlist() : [];
+                NC.backend.logVisitorActivity({
+                    type: 'wishlist',
+                    title: 'Viewed Saved Wishlist',
+                    detail: wl.length + ' item(s) saved',
+                    path: '#/wishlist'
+                });
+            } else if (path.indexOf('/info/') === 0) {
+                var slug = path.split('/')[2] || '';
+                NC.backend.logVisitorActivity({
+                    type: 'page_view',
+                    title: 'Viewed Info Page',
+                    detail: 'Page: ' + slug,
+                    path: parsed.raw
+                });
+            }
+        } catch (e) {
+            console.warn('[app] trackNavigation error:', e);
+        }
     }
 
     function registerServiceWorker() {
@@ -356,6 +566,10 @@
                 console.warn('[app] service worker registration failed', err);
             });
         });
+    }
+
+    function initNotify() {
+        if (NC.notify && NC.notify.init) NC.notify.init();
     }
 
     function initPwa() {

@@ -23,7 +23,8 @@
    Anything in a front-end file is public. The Supabase anon
    key is designed to be public — keep your RLS policies restrictive.
    ============================================================ */
-window.NC_CONNECT = {
+var _root = typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : window);
+_root.NC_CONNECT = {
     supabase: {
         // Base project URL (NOT the /rest/v1/ endpoint).
         url: 'https://kfxebetprtsltdqylgjb.supabase.co',
@@ -41,5 +42,38 @@ window.NC_CONNECT = {
         // Internal domain used to turn a mobile number into an email
         // (Supabase Auth needs an email under the hood).
         domain: 'phone.novacart.local'
+    },
+
+    push: {
+        // Web Push (VAPID). The PUBLIC key below is safe to ship in the
+        // front-end. The matching PRIVATE key must NEVER be here — it lives
+        // only in the send-push Edge Function (Supabase secret
+        // VAPID_PRIVATE_KEY).
+        vapidPublicKey: 'BOJteDC5u9hPlDIb8qoCyQBeuC4W4z2SA5tR619cghQlmKAlxUmXFTIZo9LX45EJHAICzArUILqdwKt88Exg2aY',
+        // Where "Send notification" lives: your Supabase project URL +
+        // /functions/v1/<function slug>. Leave commented out to use
+        // <supabase url>/functions/v1/send-push automatically.
+        // sendEndpoint: 'https://kfxebetprtsltdqylgjb.supabase.co/functions/v1/send-push',
+        // Shared secret sent with each send request. Must match the
+        // PUSH_SEND_SECRET secret (or the built-in fallback in the
+        // Edge Function).
+        sendSecret: 'JDboadFQVgWHv9I0e58A6ZsPCAJ_gV-VLKPBARjngK0'
+    },
+
+    firebase: {
+        // Firebase Cloud Messaging (FCM)
+        // --------------------------------------------------------
+        // 1. In Firebase Console (https://console.firebase.google.com):
+        //    Project Settings > General > Your apps > Web app (</>)
+        apiKey: 'AIzaSyAkxYUO9GFH425Bi69tSWhSDQNnxkrsY9I',
+        authDomain: 'dolphinmore-b41a1.firebaseapp.com',
+        projectId: 'dolphinmore-b41a1',
+        storageBucket: 'dolphinmore-b41a1.firebasestorage.app',
+        messagingSenderId: '296314206193',
+        appId: '1:296314206193:web:64cba8b57b2f6fb178b650',
+        measurementId: 'G-TV516G0CGJ',
+        // 2. In Firebase Console:
+        //    Project Settings > Cloud Messaging > Web configuration > Web Push certificates > Generate key pair
+        vapidKey: 'BGoxDiH2N7JwjzxQOo4_80ur673h00V2KkmgiLl1Qrv057zopFRbAK-juzScifwJ5Be0xcaRoNsIk-QUodPppqM'
     }
 };

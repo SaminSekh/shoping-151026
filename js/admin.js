@@ -26,15 +26,23 @@
         userSearch: '',
         userDate: 'all',
         userOrders: 'all',
+        userGroup: 'all',
         userSort: 'newest',
         bans: [],
+        visits: [],
+        visitSearch: '',
+        visitDate: 'all',
+        visitType: 'all',
+        visitActivity: 'all',
+        visitSort: 'newest',
         pages: {
             orders: { page: 1, size: 50 },
             users: { page: 1, size: 50 },
-            products: { page: 1, size: 50 }
+            products: { page: 1, size: 50 },
+            visit: { page: 1, size: 50 }
         },
-        lastPage: { orders: [], users: [], products: [] },
-        selected: { orders: {}, users: {}, products: {} }
+        lastPage: { orders: [], users: [], products: [], visit: [] },
+        selected: { orders: {}, users: {}, products: {}, visit: {} }
     };
 
     var PAGE_SIZES = [50, 100];
@@ -45,6 +53,10 @@
         { id: 'completed', label: 'Completed' },
         { id: 'rejected', label: 'Rejected' }
     ];
+
+    // Groups suggested when tagging shoppers. Admins can also create any
+    // custom group from a user's details card or the bulk-group toolbar.
+    var USER_GROUP_PRESETS = ['premium', 'best', 'new'];
 
     function $(sel, root) { return (root || document).querySelector(sel); }
     function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
@@ -320,6 +332,19 @@
                 if (bar) bar.hidden = true;
             }
         }
+        if (key === 'users') {
+            var groupBtn = $('[data-bulk-group="users"]');
+            if (groupBtn) {
+                groupBtn.hidden = count === 0;
+                groupBtn.textContent = 'Groups (' + count + ')';
+            }
+            var groupCount = $('#bulkGroupCount');
+            if (groupCount) groupCount.textContent = count ? count + ' selected' : '';
+            if (count === 0) {
+                var groupBar = $('#bulkGroupBar');
+                if (groupBar) groupBar.hidden = true;
+            }
+        }
     }
 
     function bulkDelete(key) {
@@ -483,13 +508,33 @@
         },
         users: {
             file: 'users',
-            header: ['ID', 'Name', 'Phone', 'Joined', 'Visits', 'Last visit', 'Last IP', 'Banned', 'Orders', 'Cart items'],
+            header: ['ID', 'Name', 'Phone', 'Joined', 'Visits', 'Last visit', 'Last IP', 'Banned', 'Orders', 'Cart items', 'Groups'],
             row: function (u) {
                 var cartCount = (u.cart || []).reduce(function (s, l) { return s + (l.qty || 0); }, 0);
                 return [u.id, u.name, u.phone, u.createdAt ? new Date(u.createdAt).toISOString() : '',
                     u.visits || 0, u.lastVisit ? new Date(u.lastVisit).toISOString() : '',
                     u.lastIp || '', isUserBanned(u) ? 'Yes' : 'No',
-                    userOrders(u).length, cartCount];
+                    userOrders(u).length, cartCount, userGroups(u).join(' | ')];
+            }
+        },
+        visit: {
+            file: 'visits',
+            header: ['IP Address', 'Visitor ID', 'User Name', 'Phone', 'Visits Count', 'City', 'Country', 'Device', 'First Visit', 'Last Visit', 'Actions Count', 'Last Action'],
+            row: function (v) {
+                return [
+                    v.ip || '',
+                    v.id || '',
+                    v.userName || 'Guest',
+                    v.userPhone || '',
+                    v.visitCount || 1,
+                    v.city || '',
+                    v.country || '',
+                    v.device || '',
+                    v.firstVisit ? new Date(v.firstVisit).toISOString() : '',
+                    v.lastVisit ? new Date(v.lastVisit).toISOString() : '',
+                    (v.activities || []).length,
+                    v.lastAction || ''
+                ];
             }
         }
     };
@@ -812,6 +857,7 @@
         refreshProducts();
         refreshOrders();
         refreshUsers();
+        refreshVisits();
     }
 
     /* ---------------- admin password (security tab) ---------------- */
@@ -893,6 +939,176 @@
         }
     }
 
+    /* ---------------- push notifications ---------------- */
+
+    var ORDER_PUSH = {
+        pending: { title: 'Order received', note: 'was received and is being reviewed' },
+        processing: { title: 'Order confirmed', note: 'is confirmed and being prepared' },
+        completed: { title: 'Order delivered', note: 'has been delivered — enjoy' },
+        rejected: { title: 'Order update', note: 'was rejected — tap for details' }
+    };
+
+    function notifyOrderStatus(order, status, prev) {
+        if (!order || !order.userId || status === prev) return;
+        if (!backend.saveNotification) return;
+        var meta = ORDER_PUSH[status];
+        if (!meta) return;
+        backend.saveNotification({
+            target: 'user',
+            userId: order.userId,
+            title: meta.title,
+            body: 'Order ' + order.id + ' ' + meta.note + '.',
+            url: '#/orders'
+        }).catch(function (err) {
+            console.warn('[admin] order status notification failed:', err && err.message);
+        });
+    }
+
+    function bindNotify() {
+        var form = $('#pushForm');
+        if (!form) return;
+
+        var targetSel = $('#pushTarget');
+        if (targetSel) {
+            targetSel.addEventListener('change', function () {
+                var userWrap = $('#pushUserWrap');
+                if (userWrap) userWrap.hidden = targetSel.value !== 'user';
+                var groupWrap = $('#pushGroupWrap');
+                if (groupWrap) groupWrap.hidden = targetSel.value !== 'group';
+            });
+        }
+
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            postNotification();
+        });
+    }
+
+    function refreshNotify() {
+        refreshUserGroupOptions();
+        refreshPushUserOptions();
+        renderNotifyList();
+    }
+
+    function renderNotifyList() {
+        var list = $('#notifyList');
+        var count = $('#pushSubCount');
+        if (!list && !count) return;
+        if (!backend.listNotifications) {
+            if (count) count.textContent = '';
+            return;
+        }
+        backend.listNotifications().then(function (items) {
+            items = items || [];
+            if (count) {
+                count.textContent = items.length
+                    ? items.length + ' notification' + (items.length === 1 ? '' : 's') +
+                    ' posted — members see them as a popup on their next visit.'
+                    : 'Post a notification below — it pops up when members visit the store.';
+            }
+            if (!list) return;
+            if (!items.length) {
+                list.innerHTML = '<p class="muted notify-empty">Nothing posted yet.</p>';
+                return;
+            }
+            list.innerHTML = items.slice(0, 40).map(function (n) {
+                var target = n.target === 'user' ? ('One shopper · ' + esc(n.userId))
+                    : n.target === 'group' ? ('Group · ' + esc(n.group || ''))
+                        : 'All members';
+                return '<div class="notify-item">' +
+                    '<div class="notify-item-main">' +
+                    '<b>' + esc(n.title) + '</b>' +
+                    (n.body ? '<span>' + esc(n.body) + '</span>' : '') +
+                    '<span class="notify-item-meta">' + esc(target) + ' · ' + esc(timeAgo(n.createdAt)) + '</span>' +
+                    '</div>' +
+                    '<button class="icon-btn danger" type="button" data-notify-del="' + esc(n.id) +
+                    '" aria-label="Delete notification">' + icon('ai-trash') + '</button>' +
+                    '</div>';
+            }).join('');
+            $$('[data-notify-del]', list).forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var id = btn.getAttribute('data-notify-del');
+                    if (!window.confirm('Delete this notification? Shoppers who have not seen it yet will no longer get it.')) return;
+                    backend.deleteNotification(id).then(function () {
+                        toast('Notification deleted', 'success');
+                        renderNotifyList();
+                    }).catch(function (err) {
+                        toast(err.message, 'error');
+                    });
+                });
+            });
+        }).catch(function () {
+            if (count) count.textContent = 'Could not load notifications.';
+        });
+    }
+
+    function refreshPushUserOptions() {
+        var sel = $('#pushUser');
+        if (!sel) return;
+
+        var fill = function (users) {
+            var current = sel.value;
+            if (!users || !users.length) {
+                sel.innerHTML = '<option value="">No shopper accounts yet</option>';
+                return;
+            }
+            sel.innerHTML = users.map(function (u) {
+                var groups = userGroups(u).map(groupLabel).join('/');
+                var label = (u.name || 'Guest') + (u.phone ? ' · ' + u.phone : '') +
+                    (groups ? ' [' + groups + ']' : '') + ' (' + u.id + ')';
+                return '<option value="' + esc(u.id) + '">' + esc(label) + '</option>';
+            }).join('');
+            if (current) sel.value = current;
+        };
+
+        if (state.users && state.users.length) {
+            fill(state.users);
+            return;
+        }
+        backend.listUsers().then(function (users) {
+            state.users = users || [];
+            fill(state.users);
+            refreshUserGroupOptions();
+        }).catch(function () { fill([]); });
+    }
+
+    function postNotification() {
+        var btn = $('#pushSendBtn');
+        var title = ($('#pushTitle').value || '').trim();
+        var message = ($('#pushBody').value || '').trim();
+        var url = ($('#pushUrl').value || '').trim();
+        var targetVal = $('#pushTarget').value;
+        var target = (targetVal === 'user' || targetVal === 'group') ? targetVal : 'all';
+        var userId = target === 'user' ? ($('#pushUser').value || '') : '';
+        var group = target === 'group' ? ($('#pushGroup').value || '') : '';
+
+        if (!title) { toast('Enter a notification title', 'error'); return; }
+        if (target === 'user' && !userId) { toast('Pick a shopper to notify', 'error'); return; }
+        if (target === 'group' && !group) { toast('Pick a group to notify', 'error'); return; }
+        if (!backend.saveNotification) { toast('Notifications are not available', 'error'); return; }
+
+        if (btn) btn.disabled = true;
+        backend.saveNotification({
+            target: target,
+            userId: userId,
+            group: group,
+            title: title,
+            body: message,
+            url: url
+        }).then(function () {
+            toast('Notification posted — members will see it when they visit', 'success');
+            var titleEl = $('#pushTitle');
+            var bodyEl = $('#pushBody');
+            if (titleEl) titleEl.value = '';
+            if (bodyEl) bodyEl.value = '';
+            renderNotifyList();
+        }).catch(function (err) {
+            toast((err && err.message) || 'Could not post the notification', 'error');
+        }).then(function () {
+            if (btn) btn.disabled = false;
+        });
+    }
+
     /* ---------------- chrome ---------------- */
 
     function bindTabs() {
@@ -903,6 +1119,8 @@
                 $$('.admin-panel').forEach(function (p) {
                     p.classList.toggle('active', p.getAttribute('data-panel') === name);
                 });
+                if (name === 'visit') refreshVisits();
+                if (name === 'notify') refreshNotify();
             });
         });
     }
@@ -1386,6 +1604,7 @@
             renderOrders();
             if (!$('#orderModal').hidden) openOrderModal(id);
             toast('Order ' + id + ' → ' + statusMeta(status).label, 'success');
+            notifyOrderStatus(order, status, prev);
         }).catch(function (err) {
             toast(err.message, 'error');
         }).then(function () {
@@ -1708,6 +1927,7 @@
 
         $('#userDate').addEventListener('change', function () { state.userDate = this.value; resetPage('users'); renderUsers(); });
         $('#userOrders').addEventListener('change', function () { state.userOrders = this.value; resetPage('users'); renderUsers(); });
+        $('#userGroup').addEventListener('change', function () { state.userGroup = this.value; resetPage('users'); renderUsers(); });
         $('#userSort').addEventListener('change', function () { state.userSort = this.value; resetPage('users'); renderUsers(); });
         $('[data-clear="user"]').addEventListener('click', function () { clearUserFilters(); });
 
@@ -1715,9 +1935,13 @@
 
         bindPager($('#userPager'), 'users');
         bindSelection('users');
+        bindBulkGroup();
+        refreshUserGroupOptions();
 
         var list = $('#userList');
         list.addEventListener('click', function (e) {
+            var act = e.target.closest('[data-user-activity]');
+            if (act) { openUserActivityModal(act.getAttribute('data-user-activity')); return; }
             var view = e.target.closest('[data-user-view]');
             if (view) { openUserModal(view.getAttribute('data-user-view')); return; }
             var ban = e.target.closest('[data-user-ban]');
@@ -1743,6 +1967,9 @@
 
         var modalBody = $('#userModalBody');
         modalBody.addEventListener('click', function (e) {
+            var act = e.target.closest('[data-user-activity]');
+            if (act) { openUserActivityModal(act.getAttribute('data-user-activity')); return; }
+
             var reveal = e.target.closest('[data-user-reveal]');
             if (reveal) { togglePasswordField(reveal); return; }
 
@@ -1754,6 +1981,12 @@
 
             var open = e.target.closest('[data-um-open]');
             if (open) { openUserListModal(userModalId, open.getAttribute('data-um-open')); return; }
+
+            var ugToggle = e.target.closest('[data-ug-toggle]');
+            if (ugToggle) { toggleUserGroup(userModalId, ugToggle.getAttribute('data-ug-toggle')); return; }
+
+            var ugAdd = e.target.closest('[data-ug-add]');
+            if (ugAdd) { addUserGroupFromInput(); return; }
 
             var exp = e.target.closest('[data-um-export]');
             if (exp) {
@@ -1768,6 +2001,13 @@
             e.preventDefault();
             savePassword(form);
         });
+        modalBody.addEventListener('keydown', function (e) {
+            if (e.key !== 'Enter') return;
+            if (e.target.closest('[data-ug-input]')) {
+                e.preventDefault();
+                addUserGroupFromInput();
+            }
+        });
     }
 
     function refreshUsers(explicit) {
@@ -1776,6 +2016,7 @@
         return Promise.all([usersP, bansP]).then(function (res) {
             state.users = res[0] || [];
             state.bans = res[1] || [];
+            refreshUserGroupOptions();
             renderUsers();
             if (explicit) toast('Users refreshed', 'info');
         }).catch(function (err) {
@@ -1796,8 +2037,16 @@
                 if (state.userOrders === 'yes' && !has) return false;
                 if (state.userOrders === 'no' && has) return false;
             }
+            if (state.userGroup !== 'all') {
+                var groups = userGroups(u);
+                if (state.userGroup === 'none') {
+                    if (groups.length) return false;
+                } else if (groups.indexOf(state.userGroup) === -1) {
+                    return false;
+                }
+            }
             if (!q) return true;
-            return [u.name, u.phone, u.id].join(' ').toLowerCase().indexOf(q) !== -1;
+            return [u.name, u.phone, u.id].concat(userGroups(u)).join(' ').toLowerCase().indexOf(q) !== -1;
         });
         sortUsers(rows, state.userSort);
 
@@ -1837,6 +2086,7 @@
         else if (sort === 'name-asc') rows.sort(function (a, b) { return collator(a.name || '', b.name || ''); });
         else if (sort === 'orders') rows.sort(function (a, b) { return userOrders(b).length - userOrders(a).length; });
         else if (sort === 'visits') rows.sort(function (a, b) { return (b.visits || 0) - (a.visits || 0); });
+        else if (sort === 'actions') rows.sort(function (a, b) { return userActivities(b).length - userActivities(a).length; });
         else if (sort === 'cart') rows.sort(function (a, b) { return userCartQty(b) - userCartQty(a); });
         else if (sort === 'removed') rows.sort(function (a, b) { return userRemovedCount(b) - userRemovedCount(a); });
         else rows.sort(function (a, b) { return time(b) - time(a); });
@@ -1847,13 +2097,306 @@
         state.userSearch = '';
         state.userDate = 'all';
         state.userOrders = 'all';
+        state.userGroup = 'all';
         state.userSort = 'newest';
         $('#userSearch').value = '';
         $('#userDate').value = 'all';
         $('#userOrders').value = 'all';
+        $('#userGroup').value = 'all';
         $('#userSort').value = 'newest';
         resetPage('users');
         renderUsers();
+    }
+
+    /* ---------------- shopper groups ---------------- */
+
+    function userGroups(user) {
+        return (user && Array.isArray(user.groups)) ? user.groups : [];
+    }
+
+    function knownGroups() {
+        var seen = {}, out = [];
+        var add = function (g) {
+            g = String(g == null ? '' : g).trim().toLowerCase();
+            if (!g || seen[g]) return;
+            seen[g] = true;
+            out.push(g);
+        };
+        USER_GROUP_PRESETS.forEach(add);
+        var custom = [];
+        state.users.forEach(function (u) {
+            userGroups(u).forEach(function (g) { custom.push(g); });
+        });
+        custom.sort(function (a, b) { return String(a).localeCompare(String(b)); });
+        custom.forEach(add);
+        return out;
+    }
+
+    function groupLabel(name) {
+        name = String(name || '');
+        return name.charAt(0).toUpperCase() + name.slice(1);
+    }
+
+    function groupChips(user) {
+        return userGroups(user).map(function (g) {
+            return '<span class="tag group">' + esc(groupLabel(g)) + '</span>';
+        }).join('');
+    }
+
+    function groupToggleChips(user) {
+        var active = userGroups(user);
+        return knownGroups().map(function (g) {
+            var on = active.indexOf(g) !== -1;
+            return '<button type="button" class="ug-chip' + (on ? ' on' : '') + '" data-ug-toggle="' + esc(g) +
+                '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+                (on ? icon('ai-check') : '') + esc(groupLabel(g)) + '</button>';
+        }).join('');
+    }
+
+    // Fill the group <select>s: users filter, bulk bar and the notify tool.
+    function refreshUserGroupOptions() {
+        var groups = knownGroups();
+
+        var filter = $('#userGroup');
+        if (filter) {
+            var cur = filter.value || state.userGroup;
+            filter.innerHTML = '<option value="all">All groups</option>' +
+                '<option value="none">No group</option>' +
+                groups.map(function (g) {
+                    return '<option value="' + esc(g) + '">' + esc(groupLabel(g)) + '</option>';
+                }).join('');
+            if (cur === 'all' || cur === 'none' || groups.indexOf(cur) !== -1) {
+                filter.value = cur;
+                state.userGroup = cur;
+            } else {
+                filter.value = 'all';
+                state.userGroup = 'all';
+            }
+        }
+
+        ['#bulkGroupPick', '#pushGroup'].forEach(function (sel) {
+            var el = $(sel);
+            if (!el) return;
+            var keep = el.value;
+            el.innerHTML = groups.map(function (g) {
+                return '<option value="' + esc(g) + '">' + esc(groupLabel(g)) + '</option>';
+            }).join('');
+            if (keep && groups.indexOf(keep) !== -1) el.value = keep;
+        });
+    }
+
+    // Persist a user's groups and repaint everything that shows them.
+    function saveUserGroups(user, next) {
+        user.groups = next;
+        return backend.saveUser(user).then(function (saved) {
+            if (saved) {
+                user.groups = userGroups(saved);
+                if (saved.updatedAt) user.updatedAt = saved.updatedAt;
+            }
+            refreshUserGroupOptions();
+            if (userModalId === user.id) refreshUserModal(user);
+            renderUsers();
+            return user;
+        }).catch(function (err) {
+            toast(err.message || 'Could not update groups', 'error');
+            throw err;
+        });
+    }
+
+    function toggleUserGroup(id, group) {
+        var user = findUser(id);
+        if (!user) return;
+        var groups = userGroups(user).slice();
+        var idx = groups.indexOf(group);
+        if (idx === -1) groups.push(group);
+        else groups.splice(idx, 1);
+        saveUserGroups(user, groups).catch(function () { });
+    }
+
+    function addUserGroupFromInput() {
+        var user = findUser(userModalId);
+        var input = $('[data-ug-input]', $('#userModalBody'));
+        if (!user || !input) return;
+        var name = String(input.value || '').trim().toLowerCase().replace(/[^a-z0-9 _-]/g, '');
+        if (!name) { toast('Type a group name first', 'error'); return; }
+        var groups = userGroups(user).slice();
+        var isNew = groups.indexOf(name) === -1;
+        if (isNew) groups.push(name);
+        saveUserGroups(user, groups).then(function () {
+            input.value = '';
+            toast(isNew ? 'Added to “' + groupLabel(name) + '”' : 'Already in “' + groupLabel(name) + '”', isNew ? 'success' : 'info');
+        }).catch(function () { });
+    }
+
+    function hideBulkGroupBar() {
+        var bar = $('#bulkGroupBar');
+        if (bar) bar.hidden = true;
+    }
+
+    function bulkApplyGroup() {
+        var ids = selectedIds('users');
+        if (!ids.length) { toast('Select users first', 'error'); return; }
+
+        var group = $('#bulkGroupPick').value;
+        var op = $('#bulkGroupOp').value === 'remove' ? 'remove' : 'add';
+        if (!group) { toast('Pick a group first', 'error'); return; }
+
+        var touched = [];
+        ids.forEach(function (id) {
+            var user = findUser(id);
+            if (!user) return;
+            var groups = userGroups(user).slice();
+            var has = groups.indexOf(group) !== -1;
+            var changed = false;
+            if (op === 'add' && !has) { groups.push(group); changed = true; }
+            else if (op === 'remove' && has) { groups.splice(groups.indexOf(group), 1); changed = true; }
+            if (changed) { user.groups = groups; touched.push(user); }
+        });
+        if (!touched.length) {
+            toast(op === 'add' ? 'Everyone selected is already in that group' : 'Nobody selected is in that group', 'info');
+            hideBulkGroupBar();
+            return;
+        }
+
+        var btn = $('#bulkGroupApply');
+        if (btn) btn.disabled = true;
+        Promise.all(touched.map(function (u) { return backend.saveUser(u); })).then(function () {
+            clearSelection('users');
+            hideBulkGroupBar();
+            refreshUserGroupOptions();
+            renderUsers();
+            toast((op === 'remove' ? 'Removed from ' : 'Added to ') + '“' + groupLabel(group) + '” · ' +
+                touched.length + ' user' + (touched.length === 1 ? '' : 's'), 'success');
+        }).catch(function (err) {
+            toast(err.message || 'Could not update groups', 'error');
+            renderUsers();
+        }).then(function () { if (btn) btn.disabled = false; });
+    }
+
+    function bindBulkGroup() {
+        var openBtn = $('[data-bulk-group="users"]');
+        if (openBtn) {
+            openBtn.addEventListener('click', function () {
+                var bar = $('#bulkGroupBar');
+                if (bar) bar.hidden = !bar.hidden;
+            });
+        }
+        var apply = $('#bulkGroupApply');
+        if (apply) apply.addEventListener('click', bulkApplyGroup);
+        var cancel = $('#bulkGroupCancel');
+        if (cancel) cancel.addEventListener('click', hideBulkGroupBar);
+    }
+
+    function userActivities(user) {
+        if (!user) return [];
+        var acts = [];
+        var seen = {};
+
+        // 1. Visit records matching user ID, phone, or last IP
+        var visits = state.visits || [];
+        visits.forEach(function (v) {
+            var match = (v.userId && v.userId === user.id) ||
+                        (user.phone && v.userPhone && v.userPhone === user.phone) ||
+                        (user.lastIp && v.ip && v.ip === user.lastIp);
+            if (match && Array.isArray(v.activities)) {
+                v.activities.forEach(function (a) {
+                    var key = a.id || (a.type + '|' + a.time + '|' + a.title);
+                    if (!seen[key]) {
+                        seen[key] = true;
+                        acts.push(a);
+                    }
+                });
+            }
+        });
+
+        // 2. Direct user activities if stored on user
+        if (Array.isArray(user.activities)) {
+            user.activities.forEach(function (a) {
+                var key = a.id || (a.type + '|' + a.time + '|' + a.title);
+                if (!seen[key]) {
+                    seen[key] = true;
+                    acts.push(a);
+                }
+            });
+        }
+
+        // 3. Synthesize user orders
+        var orders = userOrders(user);
+        orders.forEach(function (o) {
+            var key = 'order_' + o.id;
+            if (!seen[key]) {
+                seen[key] = true;
+                acts.push({
+                    id: key,
+                    type: 'order',
+                    title: 'Placed Order #' + o.id,
+                    detail: 'Total: ₹' + Math.round(orderTotal(o)) + ' · ' + orderItemCount(o) + ' item' + (orderItemCount(o) === 1 ? '' : 's') + ' · Status: ' + (statusMeta(o.status).label || o.status),
+                    path: '#/orders',
+                    time: o.placedAt || o.createdAt || user.createdAt
+                });
+            }
+        });
+
+        // 4. Cart items currently in cart
+        (user.cart || []).forEach(function (c, idx) {
+            var key = 'cart_in_' + (c.id || idx) + '_' + (c.color || '') + '_' + (c.size || '');
+            if (!seen[key]) {
+                seen[key] = true;
+                var prod = NC.data && NC.data.byId ? NC.data.byId(c.id) : null;
+                var pName = (prod && prod.name) || c.name || ('Product #' + c.id);
+                acts.push({
+                    id: key,
+                    type: 'cart',
+                    title: 'In Shopping Cart',
+                    detail: pName + (c.qty ? ' · Qty: ' + c.qty : '') + (c.color ? ' · ' + c.color : '') + (c.size ? ' · Size ' + c.size : ''),
+                    path: '#/cart',
+                    time: c.addedAt || user.updatedAt || user.createdAt
+                });
+            }
+        });
+
+        // 5. Cart items removed
+        (user.cartRemoved || []).forEach(function (r, idx) {
+            var key = 'cart_rem_' + (r.id || idx) + '_' + (r.removedAt || '');
+            if (!seen[key]) {
+                seen[key] = true;
+                var prod2 = NC.data && NC.data.byId ? NC.data.byId(r.id) : null;
+                var pName2 = (prod2 && prod2.name) || r.name || ('Product #' + r.id);
+                acts.push({
+                    id: key,
+                    type: 'cart',
+                    title: 'Removed Product from Cart',
+                    detail: pName2 + (r.qty ? ' · Qty: ' + r.qty : '') + (r.color ? ' · ' + r.color : '') + (r.size ? ' · Size ' + r.size : ''),
+                    path: '#/cart',
+                    time: r.removedAt || r.time || user.updatedAt || user.createdAt
+                });
+            }
+        });
+
+        // 6. Account creation event
+        if (user.createdAt) {
+            var keySignup = 'auth_signup_' + user.id;
+            if (!seen[keySignup]) {
+                seen[keySignup] = true;
+                acts.push({
+                    id: keySignup,
+                    type: 'auth',
+                    title: 'Account Registered',
+                    detail: 'Joined store as ' + (user.name || user.phone || 'Shopper') + (user.phone ? ' (' + user.phone + ')' : ''),
+                    path: '#/account',
+                    time: user.createdAt
+                });
+            }
+        }
+
+        // Sort newest first
+        acts.sort(function (a, b) {
+            var ta = new Date(a.time).getTime() || 0;
+            var tb = new Date(b.time).getTime() || 0;
+            return tb - ta;
+        });
+
+        return acts;
     }
 
     function userRow(user) {
@@ -1865,6 +2408,9 @@
         var addr = (user.addresses && user.addresses[0]) || null;
         var place = addr ? [addr.city, addr.state].filter(Boolean).join(', ') : '';
         var banned = isUserBanned(user);
+        var acts = userActivities(user);
+        var actCount = acts.length;
+        var lastAct = acts[0];
 
         return '<div class="u-row' + (isSelected('users', user.id) ? ' selected' : '') +
             (banned ? ' is-banned' : '') + '" data-id="' + esc(user.id) + '">' +
@@ -1875,15 +2421,22 @@
             (banned ? '<span class="tag ban">Banned</span>' : '') +
             '<span class="u-id">' + esc(user.id) + '</span></div>' +
             '<div class="u-meta">' +
+            groupChips(user) +
             (user.phone ? '<span class="tag">' + esc(user.phone) + '</span>' : '<span class="tag">no mobile</span>') +
             '<span>' + orders + ' order' + (orders === 1 ? '' : 's') + '</span>' +
             '<span>' + visits + ' visit' + (visits === 1 ? '' : 's') + '</span>' +
+            '<span class="v-badge-pill actions" style="font-size:.74rem">' + actCount + ' action' + (actCount === 1 ? '' : 's') + '</span>' +
             '<span>' + cartCount + ' in cart</span>' +
             (removedCount ? '<span>' + removedCount + ' removed</span>' : '') +
             (user.lastIp ? '<span class="u-ip">' + esc(user.lastIp) + '</span>' : '') +
             (place ? '<span>' + esc(place) + '</span>' : '') +
-            '</div></div>' +
+            '</div>' +
+            (lastAct ? '<div class="v-activity-snippet" style="margin-top:4px">' + icon('ai-history') +
+                '<span><b>Last action:</b> ' + esc(lastAct.title) + (lastAct.time ? ' · <small class="muted">' + relativeTime(lastAct.time) + '</small>' : '') + '</span></div>' : '') +
+            '</div>' +
             '<div class="u-actions">' +
+            '<button class="btn btn-primary btn-sm" type="button" data-user-activity="' + esc(user.id) + '">' +
+            icon('ai-history') + 'What they did (' + actCount + ')</button>' +
             '<button class="btn btn-outline btn-sm" type="button" data-user-view="' + esc(user.id) + '">' +
             icon('ai-eye') + 'Details</button>' +
             (banned
@@ -2106,6 +2659,7 @@
             day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
         }) : 'No visits recorded yet';
         var banned = isUserBanned(p);
+        var userActs = userActivities(user);
 
         return '<div class="order-detail-grid">' +
             '<div class="order-detail-card">' +
@@ -2122,6 +2676,8 @@
                 ? '<button class="btn btn-outline btn-sm" type="button" data-user-unban="' + esc(p.id) + '">Unban this user</button>'
                 : '<button class="btn btn-outline btn-danger btn-sm" type="button" data-user-ban="' + esc(p.id) + '">' +
                     icon('ai-ban') + 'Ban this user</button>') +
+            '<button class="btn btn-primary btn-sm" type="button" data-user-activity="' + esc(p.id) + '" style="margin-top:8px;width:100%">' +
+            icon('ai-history') + 'What they did (' + userActs.length + ' actions)</button>' +
             '</div>' +
             '<div class="order-detail-card">' +
             '<h3>Password</h3>' +
@@ -2134,6 +2690,15 @@
             '</div>' +
             '<button class="btn btn-primary btn-sm" type="submit">Update password</button>' +
             '</form>' +
+            '</div>' +
+            '<div class="order-detail-card">' +
+            '<h3>Groups</h3>' +
+            '<p class="muted ug-hint">Tap a group to add or remove this shopper. Groups are used to filter the user list and to send push notifications to everyone in the group.</p>' +
+            '<div class="ug-chips">' + groupToggleChips(p) + '</div>' +
+            '<div class="ug-add">' +
+            '<input class="input" type="text" maxlength="24" placeholder="New group name (e.g. vip)" data-ug-input aria-label="New group name">' +
+            '<button class="btn btn-outline btn-sm" type="button" data-ug-add>' + icon('ai-plus') + 'Add &amp; assign</button>' +
+            '</div>' +
             '</div>' +
             '<div class="order-detail-card">' +
             '<h3>Saved addresses</h3>' +
@@ -2162,6 +2727,35 @@
             '<div class="order-detail-items">' +
             '<h3>Orders (' + orders.length + ')</h3>' +
             previewList(orders, 'orders', userOrderGroup, 'No orders placed yet.') +
+            '</div>' +
+
+            '<div class="order-detail-items">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">' +
+            '<h3 style="margin:0">What they did — Activity history (' + userActs.length + ')</h3>' +
+            '<button class="btn btn-primary btn-sm" type="button" data-user-activity="' + esc(p.id) + '">' +
+            icon('ai-history') + 'Open full activity trail</button>' +
+            '</div>' +
+            (userActs.length
+                ? '<div class="v-timeline" style="margin-bottom:8px">' +
+                    userActs.slice(0, 3).map(function (act) {
+                        var nodeClass = 'type-' + (act.type || 'page_view');
+                        var typeLabel = (act.type || 'action').replace(/_/g, ' ');
+                        return '<div class="v-t-item">' +
+                            '<span class="v-t-node ' + nodeClass + '"></span>' +
+                            '<div class="v-t-top">' +
+                            '<span class="v-t-badge ' + nodeClass + '">' + esc(typeLabel) + '</span>' +
+                            '<span class="v-t-time">' + formatDateTime(act.time) + ' · <small>' + relativeTime(act.time) + '</small></span>' +
+                            '</div>' +
+                            '<h4 class="v-t-title">' + esc(act.title) + '</h4>' +
+                            (act.detail ? '<p class="v-t-detail">' + esc(act.detail) + '</p>' : '') +
+                            '</div>';
+                    }).join('') +
+                    '</div>' +
+                    (userActs.length > 3
+                        ? '<button class="btn btn-outline btn-sm" type="button" data-user-activity="' + esc(p.id) + '">' +
+                            'Show all ' + userActs.length + ' actions (paginated)</button>'
+                        : '')
+                : '<p class="muted">No activity logged for this user yet.</p>') +
             '</div>';
     }
 
@@ -2434,6 +3028,761 @@
             toast(err.message, 'error');
         }).then(function () {
             if (btn) btn.disabled = false;
+        });
+    }
+
+    /* ---------------- visit & activity tracking ---------------- */
+
+    var currentVisitModalIp = '';
+    var visitModal = {
+        ip: '',
+        filter: 'all',
+        q: '',
+        page: 1,
+        size: 10
+    };
+    var VM_SIZES = [5, 10, 20, 50];
+
+    function formatDateTime(iso) {
+        if (!iso) return '—';
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ', ' +
+            d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    function relativeTime(iso) {
+        if (!iso) return '';
+        var t = new Date(iso).getTime();
+        if (isNaN(t)) return '';
+        var diff = Math.floor((Date.now() - t) / 1000);
+        if (diff < 60) return 'Just now';
+        if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+        if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+        if (diff < 604800) return Math.floor(diff / 86400) + 'd ago';
+        return new Date(iso).toLocaleDateString();
+    }
+
+    function isIpBanned(ip) {
+        if (!ip) return false;
+        return (state.bans || []).some(function (b) { return b.ip === ip; });
+    }
+
+    function banVisitorIp(ip) {
+        if (!ip) return;
+        if (isIpBanned(ip)) {
+            toast('IP ' + ip + ' is already banned', 'info');
+            return;
+        }
+        if (!window.confirm('Ban IP ' + ip + '?\n\nVisitors from this IP address will be blocked from accessing the store.')) return;
+        var reason = window.prompt('Ban reason (optional):', 'Banned from Visit panel') || '';
+        if (backend.saveBan) {
+            backend.saveBan({ ip: ip, reason: reason }).then(function () {
+                return backend.listBans ? backend.listBans() : [];
+            }).then(function (bans) {
+                state.bans = bans;
+                renderVisits();
+                if (currentVisitModalIp === ip) {
+                    var v = (state.visits || []).find(function (x) { return x.ip === ip; });
+                    if (v) renderVisitModalBody(v);
+                }
+                toast('IP ' + ip + ' has been banned', 'success');
+            }).catch(function (err) {
+                toast(err.message || 'Ban failed', 'error');
+            });
+        }
+    }
+
+    function unbanVisitorIp(ip) {
+        if (!ip) return;
+        var hits = (state.bans || []).filter(function (b) { return b.ip === ip; });
+        if (!hits.length) return;
+        if (!window.confirm('Unban IP ' + ip + '?')) return;
+        var tasks = hits.map(function (b) { return backend.deleteBan(b.id); });
+        Promise.all(tasks).then(function () {
+            return backend.listBans ? backend.listBans() : [];
+        }).then(function (bans) {
+            state.bans = bans;
+            renderVisits();
+            if (currentVisitModalIp === ip) {
+                var v = (state.visits || []).find(function (x) { return x.ip === ip; });
+                if (v) renderVisitModalBody(v);
+            }
+            toast('IP ' + ip + ' unbanned', 'info');
+        }).catch(function (err) {
+            toast(err.message || 'Unban failed', 'error');
+        });
+    }
+
+    function updateVisitKpis() {
+        var visits = state.visits || [];
+        var totalVisits = 0;
+        var totalActions = 0;
+        var activeToday = 0;
+
+        visits.forEach(function (v) {
+            totalVisits += (v.visitCount || 1);
+            totalActions += (v.activities || []).length;
+            if (matchesDate(v.lastVisit, 'today')) activeToday++;
+        });
+
+        var elTotalVisits = $('#visitTotalVisits');
+        if (elTotalVisits) elTotalVisits.textContent = totalVisits;
+
+        var elUniqueIps = $('#visitUniqueIps');
+        if (elUniqueIps) elUniqueIps.textContent = visits.length;
+
+        var elActiveToday = $('#visitActiveToday');
+        if (elActiveToday) elActiveToday.textContent = activeToday;
+
+        var elTotalActions = $('#visitTotalActions');
+        if (elTotalActions) elTotalActions.textContent = totalActions;
+    }
+
+    function clearVisitFilters() {
+        state.visitSearch = '';
+        state.visitDate = 'all';
+        state.visitType = 'all';
+        state.visitActivity = 'all';
+        state.visitSort = 'newest';
+        if ($('#visitSearch')) $('#visitSearch').value = '';
+        if ($('#visitDate')) $('#visitDate').value = 'all';
+        if ($('#visitType')) $('#visitType').value = 'all';
+        if ($('#visitActivity')) $('#visitActivity').value = 'all';
+        if ($('#visitSort')) $('#visitSort').value = 'newest';
+        resetPage('visit');
+        renderVisits();
+    }
+
+    function refreshVisits(explicit) {
+        var visitsP = backend.listVisits ? backend.listVisits() : Promise.resolve([]);
+        var bansP = backend.listBans ? backend.listBans() : Promise.resolve([]);
+        return Promise.all([visitsP, bansP]).then(function (res) {
+            state.visits = res[0] || [];
+            state.bans = res[1] || state.bans;
+            updateVisitKpis();
+            renderVisits();
+            if (explicit) toast('Visit records updated (' + state.visits.length + ' visitors)', 'success');
+            return state.visits;
+        }).catch(function (err) {
+            console.warn('[admin] refreshVisits failed:', err);
+            renderVisits();
+        });
+    }
+
+    function renderVisits() {
+        var wrap = $('#visitList');
+        if (!wrap) return;
+
+        var q = state.visitSearch;
+        var rows = (state.visits || []).filter(function (v) {
+            if (!matchesDate(v.lastVisit, state.visitDate)) return false;
+
+            if (state.visitType === 'user' && !v.userId && !v.userPhone) return false;
+            if (state.visitType === 'guest' && (v.userId || v.userPhone)) return false;
+
+            if (state.visitActivity !== 'all') {
+                var acts = v.activities || [];
+                var hasActivity = acts.some(function (a) { return a.type === state.visitActivity; });
+                if (!hasActivity) return false;
+            }
+
+            if (!q) return true;
+            var text = [v.ip, v.city, v.country, v.userName, v.userPhone, v.device, v.lastAction].join(' ').toLowerCase();
+            return text.indexOf(q) !== -1;
+        });
+
+        sortVisits(rows, state.visitSort);
+
+        var countEl = $('#visitCount');
+        if (countEl) countEl.textContent = rows.length + ' of ' + state.visits.length + ' visitors';
+
+        var info = paginate(rows, 'visit');
+        buildPager($('#visitPager'), 'visit', info);
+        state.lastPage.visit = info.rows;
+        rows = info.rows;
+
+        if (!rows.length) {
+            wrap.innerHTML = '<div class="admin-empty">' +
+                (state.visits.length
+                    ? 'No visitors match your current filters. Try changing or clearing filters above.'
+                    : 'No store visits recorded yet. When customers browse your store, their IP, visit counts, and activities will automatically appear here.') +
+                '</div>';
+            return;
+        }
+
+        wrap.innerHTML = rows.map(visitRow).join('');
+    }
+
+    function sortVisits(rows, sort) {
+        var time = function (d) { var t = new Date(d).getTime(); return isNaN(t) ? 0 : t; };
+        if (sort === 'visits') {
+            rows.sort(function (a, b) { return (b.visitCount || 1) - (a.visitCount || 1); });
+        } else if (sort === 'actions') {
+            rows.sort(function (a, b) { return ((b.activities || []).length) - ((a.activities || []).length); });
+        } else if (sort === 'oldest') {
+            rows.sort(function (a, b) { return time(a.firstVisit) - time(b.firstVisit); });
+        } else if (sort === 'ip') {
+            rows.sort(function (a, b) { return String(a.ip).localeCompare(String(b.ip)); });
+        } else {
+            // newest
+            rows.sort(function (a, b) { return time(b.lastVisit) - time(a.lastVisit); });
+        }
+        return rows;
+    }
+
+    function visitRow(v) {
+        var banned = isIpBanned(v.ip);
+        var initial = (v.userName || v.ip || 'V').trim().charAt(0).toUpperCase();
+        var isGuest = !v.userName && !v.userPhone && !v.userId;
+        var actCount = (v.activities || []).length;
+        var place = [v.city, v.country].filter(Boolean).join(', ');
+
+        return '<div class="v-row' + (banned ? ' is-banned' : '') + '" data-ip="' + esc(v.ip) + '">' +
+            '<span class="v-avatar' + (isGuest ? ' is-guest' : '') + '">' + esc(initial) + '</span>' +
+            '<div class="v-info">' +
+            '<div class="v-top-line">' +
+            '<span class="v-ip">' + esc(v.ip) +
+            '<button class="v-copy-btn" type="button" data-copy-ip="' + esc(v.ip) + '" title="Copy IP address">' + icon('ai-copy') + '</button>' +
+            '</span>' +
+            (place ? '<span class="v-badge-pill geo">' + icon('ai-pin') + esc(place) + '</span>' : '') +
+            (v.device ? '<span class="v-badge-pill device">' + esc(v.device) + '</span>' : '') +
+            (isGuest
+                ? '<span class="v-badge-pill guest">Guest Visitor</span>'
+                : '<span class="v-badge-pill user">' + icon('ai-eye') + esc(v.userName || v.userPhone) + '</span>') +
+            (banned ? '<span class="tag ban">Banned</span>' : '') +
+            '</div>' +
+            '<div class="v-meta-line">' +
+            '<span class="v-badge-pill visits">' + (v.visitCount || 1) + ' visit' + ((v.visitCount || 1) === 1 ? '' : 's') + '</span>' +
+            '<span>' + actCount + ' action' + (actCount === 1 ? '' : 's') + ' logged</span>' +
+            '<span>First seen: ' + formatDateTime(v.firstVisit) + '</span>' +
+            '<span>Active: ' + relativeTime(v.lastVisit) + '</span>' +
+            '</div>' +
+            '<div class="v-activity-snippet">' +
+            icon('ai-history') +
+            '<span><b>Last action:</b> ' + esc(v.lastAction || 'Entered store') + '</span>' +
+            '</div>' +
+            '</div>' +
+            '<div class="v-actions">' +
+            '<button class="btn btn-primary btn-sm" type="button" data-visit-view="' + esc(v.ip) + '">' +
+            icon('ai-history') + 'What they did (' + actCount + ')</button>' +
+            (banned
+                ? '<button class="btn btn-outline btn-sm" type="button" data-visit-unban="' + esc(v.ip) + '">' +
+                    icon('ai-check') + 'Unban</button>'
+                : '<button class="btn btn-outline btn-danger btn-sm" type="button" data-visit-ban="' + esc(v.ip) + '">' +
+                    icon('ai-ban') + 'Ban IP</button>') +
+            '<button class="icon-btn danger" type="button" data-visit-delete="' + esc(v.ip) + '" title="Delete visitor record">' +
+            icon('ai-trash') + '</button>' +
+            '</div>' +
+            '</div>';
+    }
+
+    function visitModalPager(info) {
+        var pager = $('#visitModalPager');
+        if (!pager) return;
+        if (!info || info.total === 0) {
+            pager.hidden = true;
+            return;
+        }
+        pager.hidden = false;
+        var isCustom = VM_SIZES.indexOf(info.size) === -1;
+        var sizes = VM_SIZES.map(function (s) {
+            return '<option value="' + s + '"' + (s === info.size ? ' selected' : '') + '>' + s + '</option>';
+        }).join('') + '<option value="custom"' + (isCustom ? ' selected' : '') + '>Custom</option>';
+        pager.innerHTML =
+            '<div class="pager-info">Showing <b>' + info.start + '–' + info.end + '</b> of <b>' + info.total + '</b> actions</div>' +
+            '<div class="pager-controls">' +
+            '<label class="pager-size">Actions per page<select class="pager-select" data-vm-size>' + sizes + '</select></label>' +
+            '<input class="pager-custom" type="number" min="1" max="500" value="' + info.size + '"' +
+            (isCustom ? '' : ' hidden') + ' data-vm-custom aria-label="Custom actions per page">' +
+            '<div class="pager-nav">' +
+            '<button class="pager-btn" type="button" data-vm-page="prev"' + (info.page <= 1 ? ' disabled' : '') + ' aria-label="Previous page">‹</button>' +
+            '<span class="pager-pages">Page ' + info.page + ' of ' + info.pages + '</span>' +
+            '<button class="pager-btn" type="button" data-vm-page="next"' + (info.page >= info.pages ? ' disabled' : '') + ' aria-label="Next page">›</button>' +
+            '</div></div>';
+    }
+
+    function buildUserVisitRecord(user) {
+        if (!user) return null;
+        var acts = userActivities(user);
+        var matchVisit = (state.visits || []).find(function (v) {
+            return (v.userId && v.userId === user.id) ||
+                   (user.phone && v.userPhone && v.userPhone === user.phone) ||
+                   (user.lastIp && v.ip === user.lastIp);
+        }) || {};
+
+        var addr = (user.addresses && user.addresses[0]) || null;
+        var city = matchVisit.city || (addr ? addr.city : '');
+        var region = matchVisit.region || (addr ? addr.state : '');
+        var country = matchVisit.country || matchVisit.org || 'India';
+        var lastAction = acts[0] ? acts[0].title : (user.lastVisit ? 'Visited store' : 'Joined store');
+        var ip = user.lastIp || matchVisit.ip || 'Recorded online';
+
+        return {
+            id: 'user_' + user.id,
+            isUserMode: true,
+            userRefId: user.id,
+            ip: ip,
+            userId: user.id,
+            userName: user.name || '',
+            userPhone: user.phone || '',
+            visitCount: Math.max(user.visits || 0, matchVisit.visitCount || 1, 1),
+            firstVisit: user.createdAt || matchVisit.firstVisit || new Date().toISOString(),
+            lastVisit: user.lastVisit || matchVisit.lastVisit || user.updatedAt || user.createdAt || new Date().toISOString(),
+            city: city,
+            region: region,
+            country: country,
+            org: matchVisit.org || '',
+            device: matchVisit.device || 'Shopper Device',
+            actionsCount: acts.length,
+            lastAction: lastAction,
+            activities: acts
+        };
+    }
+
+    function openUserActivityModal(userId) {
+        var user = findUser(userId);
+        if (!user) return;
+
+        var v = buildUserVisitRecord(user);
+        if (!v) return;
+
+        currentVisitModalIp = v.ip || user.id;
+        visitModal.ip = currentVisitModalIp;
+        visitModal.userId = user.id;
+        visitModal.filter = 'all';
+        visitModal.q = '';
+        visitModal.page = 1;
+
+        var modal = $('#visitModal');
+        if (!modal) return;
+
+        var title = $('#visitModalTitle');
+        if (title) title.textContent = 'What ' + (user.name || user.phone || 'Shopper') + ' Did';
+
+        var sub = $('#visitModalSubtitle');
+        if (sub) {
+            sub.textContent = 'Activity trail for ' + (user.name || user.phone || user.id) +
+                ' · ' + v.visitCount + ' visit' + (v.visitCount === 1 ? '' : 's') +
+                ' · ' + v.actionsCount + ' action' + (v.actionsCount === 1 ? '' : 's') + ' logged';
+        }
+
+        modal.hidden = false;
+        document.body.classList.add('no-scroll');
+        renderVisitModalBody(v);
+    }
+
+    function openVisitModal(ipOrId) {
+        var v = (state.visits || []).find(function (item) {
+            return item.ip === ipOrId || item.id === ipOrId;
+        });
+        if (!v) {
+            var u = findUser(ipOrId);
+            if (u) {
+                openUserActivityModal(ipOrId);
+                return;
+            }
+            return;
+        }
+
+        currentVisitModalIp = v.ip;
+        visitModal.ip = v.ip;
+        visitModal.userId = '';
+        visitModal.filter = 'all';
+        visitModal.q = '';
+        visitModal.page = 1;
+
+        var modal = $('#visitModal');
+        if (!modal) return;
+
+        var title = $('#visitModalTitle');
+        if (title) title.textContent = 'Visitor Activity Trail';
+
+        var sub = $('#visitModalSubtitle');
+        if (sub) sub.textContent = 'Activity timeline for ' + v.ip + ' · ' + (v.visitCount || 1) + ' visit' + ((v.visitCount || 1) === 1 ? '' : 's');
+        modal.hidden = false;
+        document.body.classList.add('no-scroll');
+        renderVisitModalBody(v);
+    }
+
+    function closeVisitModal() {
+        var modal = $('#visitModal');
+        if (modal) modal.hidden = true;
+        var pager = $('#visitModalPager');
+        if (pager) pager.hidden = true;
+        currentVisitModalIp = '';
+        visitModal.ip = '';
+        visitModal.userId = '';
+        if ($('#editorModal').hidden && $('#stockModal').hidden && $('#userModal').hidden && $('#userListModal').hidden) {
+            document.body.classList.remove('no-scroll');
+        }
+    }
+
+    function renderVisitModalBody(v) {
+        var body = $('#visitModalBody');
+        if (!body || !v) return;
+
+        var banned = isIpBanned(v.ip);
+        var acts = v.activities || [];
+        var place = [v.city, v.region, v.country].filter(Boolean).join(', ') || 'Location detected';
+        var userDisplay = (v.userName || v.userPhone)
+            ? (esc(v.userName || 'Shopper') + (v.userPhone ? ' (' + esc(v.userPhone) + ')' : ''))
+            : 'Guest Shopper';
+
+        // Filter counts
+        var counts = {
+            all: acts.length,
+            order: 0,
+            cart: 0,
+            product_view: 0,
+            search: 0,
+            coupon: 0,
+            auth: 0,
+            page_view: 0
+        };
+        acts.forEach(function (a) {
+            if (counts[a.type] !== undefined) counts[a.type]++;
+        });
+
+        // Filtered activities
+        var filteredActs = acts.filter(function (a) {
+            if (visitModal.filter !== 'all' && a.type !== visitModal.filter) return false;
+            if (visitModal.q) {
+                var txt = [a.title, a.detail, a.path].join(' ').toLowerCase();
+                if (txt.indexOf(visitModal.q) === -1) return false;
+            }
+            return true;
+        });
+
+        var total = filteredActs.length;
+        var size = Math.max(1, visitModal.size || 10);
+        var pages = Math.max(1, Math.ceil(total / size));
+        if (visitModal.page > pages) visitModal.page = pages;
+        if (visitModal.page < 1) visitModal.page = 1;
+
+        var start = total === 0 ? 0 : (visitModal.page - 1) * size;
+        var pageActs = total === 0 ? [] : filteredActs.slice(start, start + size);
+
+        var info = {
+            page: visitModal.page,
+            pages: pages,
+            size: size,
+            total: total,
+            start: total === 0 ? 0 : start + 1,
+            end: Math.min(start + size, total)
+        };
+
+        var html = '';
+
+        // Top info header
+        html += '<div class="visit-modal-header">' +
+            '<div class="vmh-item">' +
+            '<span class="vmh-label">IP Address</span>' +
+            '<span class="vmh-value v-ip">' + esc(v.ip) +
+            '<button class="v-copy-btn" type="button" data-copy-ip="' + esc(v.ip) + '" title="Copy IP">' + icon('ai-copy') + '</button>' +
+            (banned ? '<span class="tag ban" style="margin-left:4px">Banned</span>' : '') +
+            '</span>' +
+            '</div>' +
+            '<div class="vmh-item">' +
+            '<span class="vmh-label">Location / Network</span>' +
+            '<span class="vmh-value">' + esc(place) + (v.org ? ' <small class="muted">(' + esc(v.org) + ')</small>' : '') + '</span>' +
+            '</div>' +
+            '<div class="vmh-item">' +
+            '<span class="vmh-label">Shopper Account</span>' +
+            '<span class="vmh-value">' + userDisplay + '</span>' +
+            '</div>' +
+            '<div class="vmh-item">' +
+            '<span class="vmh-label">Visits &amp; Device</span>' +
+            '<span class="vmh-value">' + (v.visitCount || 1) + ' visit' + ((v.visitCount || 1) === 1 ? '' : 's') + ' · ' + esc(v.device || 'Browser') + '</span>' +
+            '</div>' +
+            '<div class="vmh-item">' +
+            '<span class="vmh-label">First Seen</span>' +
+            '<span class="vmh-value">' + formatDateTime(v.firstVisit) + '</span>' +
+            '</div>' +
+            '<div class="vmh-item">' +
+            '<span class="vmh-label">Last Active</span>' +
+            '<span class="vmh-value">' + formatDateTime(v.lastVisit) + ' (' + relativeTime(v.lastVisit) + ')</span>' +
+            '</div>' +
+            '</div>';
+
+        // Filter toolbar
+        html += '<div class="visit-timeline-toolbar">' +
+            '<div class="v-timeline-filters">' +
+            '<button class="v-chip' + (visitModal.filter === 'all' ? ' active' : '') + '" type="button" data-vm-filter="all">All (' + counts.all + ')</button>' +
+            (counts.order ? '<button class="v-chip' + (visitModal.filter === 'order' ? ' active' : '') + '" type="button" data-vm-filter="order">Orders (' + counts.order + ')</button>' : '') +
+            (counts.cart ? '<button class="v-chip' + (visitModal.filter === 'cart' ? ' active' : '') + '" type="button" data-vm-filter="cart">Cart (' + counts.cart + ')</button>' : '') +
+            (counts.product_view ? '<button class="v-chip' + (visitModal.filter === 'product_view' ? ' active' : '') + '" type="button" data-vm-filter="product_view">Products (' + counts.product_view + ')</button>' : '') +
+            (counts.search ? '<button class="v-chip' + (visitModal.filter === 'search' ? ' active' : '') + '" type="button" data-vm-filter="search">Searches (' + counts.search + ')</button>' : '') +
+            (counts.coupon ? '<button class="v-chip' + (visitModal.filter === 'coupon' ? ' active' : '') + '" type="button" data-vm-filter="coupon">Coupons (' + counts.coupon + ')</button>' : '') +
+            (counts.auth ? '<button class="v-chip' + (visitModal.filter === 'auth' ? ' active' : '') + '" type="button" data-vm-filter="auth">Account (' + counts.auth + ')</button>' : '') +
+            (counts.page_view ? '<button class="v-chip' + (visitModal.filter === 'page_view' ? ' active' : '') + '" type="button" data-vm-filter="page_view">Pages (' + counts.page_view + ')</button>' : '') +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:8px">' +
+            '<input class="input" type="search" id="visitModalSearchInput" placeholder="Filter actions…" value="' + esc(visitModal.q) + '" style="max-width:200px;font-size:.84rem;padding:4px 10px">' +
+            '<button class="btn btn-outline btn-sm" type="button" id="exportVisitorTimelineBtn">' + icon('ai-download') + 'Export CSV</button>' +
+            '</div>' +
+            '</div>';
+
+        // Vertical timeline
+        if (!filteredActs.length) {
+            html += '<div class="admin-empty" style="padding:var(--sp-6)">No activity items match the current filter.</div>';
+        } else {
+            html += '<div class="v-timeline">';
+            pageActs.forEach(function (act) {
+                var nodeClass = 'type-' + (act.type || 'page_view');
+                var typeLabel = (act.type || 'action').replace(/_/g, ' ');
+                html += '<div class="v-t-item">' +
+                    '<span class="v-t-node ' + nodeClass + '"></span>' +
+                    '<div class="v-t-top">' +
+                    '<span class="v-t-badge ' + nodeClass + '">' + esc(typeLabel) + '</span>' +
+                    '<span class="v-t-time">' + formatDateTime(act.time) + ' · <small>' + relativeTime(act.time) + '</small></span>' +
+                    '</div>' +
+                    '<h4 class="v-t-title">' + esc(act.title) + '</h4>' +
+                    (act.detail ? '<p class="v-t-detail">' + esc(act.detail) + '</p>' : '') +
+                    (act.path ? '<span class="v-t-path">' + esc(act.path) + '</span>' : '') +
+                    '</div>';
+            });
+            html += '</div>';
+        }
+
+        body.innerHTML = html;
+        visitModalPager(info);
+
+        // Wire modal internal handlers
+        body.querySelectorAll('[data-vm-filter]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                visitModal.filter = btn.getAttribute('data-vm-filter');
+                visitModal.page = 1;
+                var cur = v;
+                if (visitModal.userId) {
+                    var u = findUser(visitModal.userId);
+                    if (u) cur = buildUserVisitRecord(u);
+                }
+                renderVisitModalBody(cur);
+            });
+        });
+
+        var sInput = body.querySelector('#visitModalSearchInput');
+        if (sInput) {
+            sInput.addEventListener('input', function () {
+                visitModal.q = sInput.value.trim().toLowerCase();
+                visitModal.page = 1;
+                var cur = v;
+                if (visitModal.userId) {
+                    var u = findUser(visitModal.userId);
+                    if (u) cur = buildUserVisitRecord(u);
+                }
+                renderVisitModalBody(cur);
+                var reFocus = body.querySelector('#visitModalSearchInput');
+                if (reFocus) {
+                    reFocus.focus();
+                    reFocus.selectionStart = reFocus.selectionEnd = reFocus.value.length;
+                }
+            });
+        }
+
+        var expBtn = body.querySelector('#exportVisitorTimelineBtn');
+        if (expBtn) {
+            expBtn.addEventListener('click', function () {
+                var actsList = filteredActs.length ? filteredActs : (v.activities || []);
+                if (!actsList.length) {
+                    toast('No activities to export', 'error');
+                    return;
+                }
+                var header = ['Timestamp', 'Action Type', 'Title', 'Details', 'Page URL'];
+                var rows = actsList.map(function (a) {
+                    return [
+                        a.time ? new Date(a.time).toISOString() : '',
+                        a.type || '',
+                        a.title || '',
+                        a.detail || '',
+                        a.path || ''
+                    ];
+                });
+                var fileBase = (v.isUserMode || v.userName || v.userPhone)
+                    ? ('novacart-user-' + (v.userName || v.userPhone || v.userId || 'shopper').replace(/[^a-z0-9]+/gi, '-').toLowerCase())
+                    : ('novacart-visitor-' + v.ip);
+                downloadCsv(fileBase + '-timeline.csv', header, rows);
+                toast('Exported ' + actsList.length + ' activities', 'success');
+            });
+        }
+    }
+
+    function bindVisits() {
+        var search = $('#visitSearch');
+        if (search) {
+            search.addEventListener('input', function () {
+                state.visitSearch = search.value.trim().toLowerCase();
+                resetPage('visit');
+                renderVisits();
+            });
+        }
+
+        var dSelect = $('#visitDate');
+        if (dSelect) dSelect.addEventListener('change', function () { state.visitDate = this.value; resetPage('visit'); renderVisits(); });
+
+        var tSelect = $('#visitType');
+        if (tSelect) tSelect.addEventListener('change', function () { state.visitType = this.value; resetPage('visit'); renderVisits(); });
+
+        var aSelect = $('#visitActivity');
+        if (aSelect) aSelect.addEventListener('change', function () { state.visitActivity = this.value; resetPage('visit'); renderVisits(); });
+
+        var sSelect = $('#visitSort');
+        if (sSelect) sSelect.addEventListener('change', function () { state.visitSort = this.value; resetPage('visit'); renderVisits(); });
+
+        var clrBtn = $('[data-clear="visit"]');
+        if (clrBtn) clrBtn.addEventListener('click', clearVisitFilters);
+
+        var refBtn = $('#visitRefreshBtn');
+        if (refBtn) refBtn.addEventListener('click', function () { refreshVisits(true); });
+
+        var expBtn = $('#visitExportBtn');
+        if (expBtn) expBtn.addEventListener('click', function () { exportVisible('visit'); });
+
+        var clearAllBtn = $('#visitClearBtn');
+        if (clearAllBtn) {
+            clearAllBtn.addEventListener('click', function () {
+                if (window.confirm('Clear all recorded visits and visitor activity logs? This cannot be undone.')) {
+                    if (backend.clearVisits) {
+                        backend.clearVisits().then(function () {
+                            state.visits = [];
+                            updateVisitKpis();
+                            renderVisits();
+                            toast('All visit logs cleared', 'info');
+                        });
+                    }
+                }
+            });
+        }
+
+        bindPager($('#visitPager'), 'visit');
+
+        var vmPager = $('#visitModalPager');
+        if (vmPager) {
+            vmPager.addEventListener('click', function (e) {
+                var btn = e.target.closest('[data-vm-page]');
+                if (!btn || btn.disabled) return;
+                visitModal.page = btn.getAttribute('data-vm-page') === 'prev'
+                    ? Math.max(1, visitModal.page - 1)
+                    : visitModal.page + 1;
+                var cur = null;
+                if (visitModal.userId) {
+                    var u = findUser(visitModal.userId);
+                    if (u) cur = buildUserVisitRecord(u);
+                } else {
+                    cur = (state.visits || []).find(function (item) { return item.ip === visitModal.ip; });
+                }
+                if (cur) {
+                    renderVisitModalBody(cur);
+                    var b = $('#visitModalBody');
+                    if (b) b.scrollTop = 0;
+                }
+            });
+            vmPager.addEventListener('change', function (e) {
+                var sel = e.target.closest('[data-vm-size]');
+                if (sel) {
+                    if (sel.value === 'custom') {
+                        var input = $('[data-vm-custom]', vmPager);
+                        if (input) { input.hidden = false; input.focus(); input.select(); }
+                        return;
+                    }
+                    visitModal.size = parseInt(sel.value, 10) || 10;
+                    visitModal.page = 1;
+                    var cur = null;
+                    if (visitModal.userId) {
+                        var u = findUser(visitModal.userId);
+                        if (u) cur = buildUserVisitRecord(u);
+                    } else {
+                        cur = (state.visits || []).find(function (item) { return item.ip === visitModal.ip; });
+                    }
+                    if (cur) renderVisitModalBody(cur);
+                    return;
+                }
+                var custom = e.target.closest('[data-vm-custom]');
+                if (custom) {
+                    var size = parseInt(custom.value, 10);
+                    if (!size || size < 1) size = 1;
+                    if (size > 500) size = 500;
+                    visitModal.size = size;
+                    visitModal.page = 1;
+                    var cur2 = null;
+                    if (visitModal.userId) {
+                        var u2 = findUser(visitModal.userId);
+                        if (u2) cur2 = buildUserVisitRecord(u2);
+                    } else {
+                        cur2 = (state.visits || []).find(function (item) { return item.ip === visitModal.ip; });
+                    }
+                    if (cur2) renderVisitModalBody(cur2);
+                }
+            });
+            vmPager.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') {
+                    var custom = e.target.closest('[data-vm-custom]');
+                    if (custom) custom.blur();
+                }
+            });
+        }
+
+        var list = $('#visitList');
+        if (list) {
+            list.addEventListener('click', function (e) {
+                var view = e.target.closest('[data-visit-view]');
+                if (view) {
+                    openVisitModal(view.getAttribute('data-visit-view'));
+                    return;
+                }
+
+                var copyBtn = e.target.closest('[data-copy-ip]');
+                if (copyBtn) {
+                    var ip = copyBtn.getAttribute('data-copy-ip');
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(ip).then(function () {
+                            toast('Copied IP ' + ip, 'info');
+                        });
+                    } else {
+                        toast('IP: ' + ip, 'info');
+                    }
+                    return;
+                }
+
+                var banBtn = e.target.closest('[data-visit-ban]');
+                if (banBtn) {
+                    banVisitorIp(banBtn.getAttribute('data-visit-ban'));
+                    return;
+                }
+
+                var unbanBtn = e.target.closest('[data-visit-unban]');
+                if (unbanBtn) {
+                    unbanVisitorIp(unbanBtn.getAttribute('data-visit-unban'));
+                    return;
+                }
+
+                var delBtn = e.target.closest('[data-visit-delete]');
+                if (delBtn) {
+                    var delIp = delBtn.getAttribute('data-visit-delete');
+                    if (window.confirm('Delete log records for IP ' + delIp + '?')) {
+                        if (backend.deleteVisit) {
+                            backend.deleteVisit(delIp).then(function () {
+                                state.visits = state.visits.filter(function (x) { return x.ip !== delIp && x.id !== delIp; });
+                                updateVisitKpis();
+                                renderVisits();
+                                toast('Visitor log deleted', 'info');
+                            });
+                        }
+                    }
+                }
+            });
+        }
+
+        // Modal close triggers
+        $$('[data-close-visit]').forEach(function (el) {
+            el.addEventListener('click', closeVisitModal);
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && !$('#visitModal').hidden) {
+                closeVisitModal();
+            }
         });
     }
 
@@ -3842,6 +5191,8 @@
         bindProducts();
         bindOrders();
         bindUsers();
+        bindVisits();
+        bindNotify();
         bindModal();
         bindSettings();
         bindSecurity();

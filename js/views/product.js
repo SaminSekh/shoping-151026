@@ -186,6 +186,7 @@
             '<button class="card-fav gallery-fav' + (NC.store.isWishlisted(product.id) ? ' on' : '') + '" type="button" data-action="pdp-wish" data-id="' +
             product.id + '" aria-label="Toggle wishlist">' + NC.ui.icon(NC.store.isWishlisted(product.id) ? 'i-heart-fill' : 'i-heart') + '</button>' +
             '<button class="gallery-share" type="button" data-action="pdp-share" data-id="' + product.id + '" aria-label="Share product">' + NC.ui.icon('i-share') + '</button>' +
+            '<button class="gallery-tryon" type="button" data-action="pdp-tryon" data-id="' + product.id + '" aria-label="Try this product on your photo" title="Try On">' + NC.ui.icon('i-camera') + '<span>Try On</span></button>' +
             '</div>' +
             '<div class="gallery-thumbs">' + thumbs + '</div>' +
             '</div>';
@@ -632,7 +633,7 @@
             NC.ui.openDrawer('cartDrawer');
             return;
         }
-        if (action === 'pdp-share') {
+            if (action === 'pdp-share') {
             var pid = el.getAttribute('data-id') || state.id;
             var prod = NC.data.byId(pid) || product;
             var url = location.origin + location.pathname + '#/product/' + pid;
@@ -654,6 +655,17 @@
                 }).catch(function () {
                     NC.ui.toast('Could not copy link', 'error');
                 });
+            }
+            return;
+        }
+        if (action === 'pdp-tryon') {
+            var pid = el.getAttribute('data-id') || state.id;
+            var prod = NC.data.byId(pid) || product;
+            if (window.NCTryOn && window.NCTryOn.open) {
+                window.NCTryOn.open(prod);
+            } else {
+                console.warn('NCTryOn not loaded');
+                NC.ui.toast('Try On not available', 'error');
             }
             return;
         }

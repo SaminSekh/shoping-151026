@@ -1,4 +1,4 @@
-const VERSION = 'v1.23.5';
+const VERSION = 'v1.26.0';
 const SHELL_CACHE = `novacart-shell-${VERSION}`;
 const ASSET_CACHE = `novacart-assets-${VERSION}`;
 const IMAGE_CACHE = `novacart-images-${VERSION}`;
@@ -195,6 +195,8 @@ const SHELL_ASSETS = [
     './js/data.js',
     './js/backend.js',
     './js/admin.js',
+    './js/notify.js',
+    './js/fcm.js',
     './js/store.js',
     './js/ui.js',
     './js/router.js',
@@ -333,4 +335,66 @@ self.addEventListener('message', (event) => {
     if (data.type === 'nc:settings') {
         event.waitUntil(storeAppSettings(data.settings, data.icons));
     }
+});
+
+/* ---------------- web push notifications ---------------- */
+
+self.addEventListener('push', (event) => {
+    let payload = {};
+    try {
+        payload = event.data ? event.data.json() : {};
+    } catch (e) {
+        payload = { title: 'Notification', body: event.data ? event.data.text() : '' };
+    }
+
+    const title = String(payload.title || '').trim() || 'New notification';
+    const options = {
+        body: String(payload.body || '').trim(),
+        icon: payload.icon || './assets/icon-192.png',
+        badge: './assets/icon-192.png',
+        data: { url: payload.url || './index.html' },
+        tag: payload.tag || undefined,
+        renotify: payload.tag ? true : undefined
+    };
+    if (payload.image) options.image = payload.image;
+
+    event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+    event.notification.close();
+    const target = (event.notification.data && event.notification.data.url) || './index.html';
+    // Resolve against the site root (not sw.js itself) so hash links like
+    // '#/orders' open the app, not this worker script.
+    const base = new URL('./', self.location.href);
+    let url;
+    try {
+        url = new URL(target, base).href;
+    } catch (e) {
+        url = new URL('./index.html', self.location.href).href;
+    }
+
+    event.waitUntil(
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+            const sameOrigin = clients.filter((c) => new URL(c.url).origin === self.location.origin);
+            if (sameOrigin.length) {
+                const client = sameOrigin[0];
+                if ('navigate' in client && client.url !== url) {
+                    return client.navigate(url).then((c) => (c || client).focus()).catch(() => client.focus());
+                }
+                return client.focus();
+            }
+            return self.clients.openWindow(url);
+        })
+    );
+});
+
+// Chrome fires this when the browser rotates a subscription. Ask any open
+// page to re-subscribe; the next app load also re-syncs silently.
+self.addEventListener('pushsubscriptionchange', (event) => {
+    event.waitUntil(
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+            clients.forEach((client) => client.postMessage({ type: 'nc:push-resync' }));
+        })
+    );
 });
