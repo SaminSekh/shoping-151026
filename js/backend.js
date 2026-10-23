@@ -2456,14 +2456,42 @@
         });
     }
 
+    function absoluteUrl(url) {
+        var value = String(url || '').trim();
+        if (!value) return '';
+        if (/^(https?:|data:|blob:)/i.test(value)) return value;
+        if (value.indexOf('//') === 0) return location.protocol + value;
+        try { return new URL(value, location.href).href; } catch (e) { return value; }
+    }
+
+    function syncSocialMeta(s) {
+        var name = s.storeName || 'DolphinMore';
+        var title = name + (s.tagline ? ' — ' + s.tagline : '');
+        var description = s.metaDescription || s.footerBlurb || '';
+        var image = absoluteUrl(s.logoUrl || s.apkIconUrl || 'assets/icon-192.png');
+
+        function setMeta(selector, value) {
+            var el = document.querySelector(selector);
+            if (el && value) el.setAttribute('content', value);
+        }
+        setMeta('meta[name="description"]', description);
+        setMeta('meta[property="og:site_name"]', name);
+        setMeta('meta[property="og:title"]', title);
+        setMeta('meta[property="og:description"]', description);
+        setMeta('meta[property="og:image"]', image);
+        setMeta('meta[property="og:image:alt"]', name);
+        setMeta('meta[name="twitter:title"]', title);
+        setMeta('meta[name="twitter:description"]', description);
+        setMeta('meta[name="twitter:image"]', image);
+    }
+
     function applySettings(data) {
         var s = shallowMerge(defaultSettings(), data || {});
         NC.settings = s;
 
         document.title = (s.storeName || 'DolphinMore') + (s.tagline ? ' — ' + s.tagline : '');
 
-        var desc = document.querySelector('meta[name="description"]');
-        if (desc && s.metaDescription) desc.setAttribute('content', s.metaDescription);
+        syncSocialMeta(s);
 
         document.querySelectorAll('[data-brand-name]').forEach(function (el) { renderBrandName(el, s); });
         document.querySelectorAll('[data-brand-logo]').forEach(function (el) { renderBrandMark(el, s); });
@@ -2498,10 +2526,11 @@
             el.textContent = (s.storeName || 'DolphinMore') + ' Official • Shopping';
         });
 
+        var iconHref = absoluteUrl(s.logoUrl || s.apkIconUrl || 'assets/icon-192.png');
         var appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
-        if (appleIcon) appleIcon.setAttribute('href', 'assets/icon-192.png');
+        if (appleIcon) appleIcon.setAttribute('href', iconHref);
         var favIcon = document.querySelector('link[rel="icon"]');
-        if (favIcon) favIcon.setAttribute('href', 'assets/icon-192.png');
+        if (favIcon) favIcon.setAttribute('href', iconHref);
 
         if (NC.store && NC.store.setFreeShippingMin) {
             NC.store.setFreeShippingMin(s.freeShippingMin);

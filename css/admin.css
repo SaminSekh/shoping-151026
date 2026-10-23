@@ -581,6 +581,18 @@
         min-width: 0;
     }
 
+    .admin-toolbar-right {
+        flex-wrap: wrap;
+        width: 100%;
+        gap: var(--sp-2);
+        justify-content: flex-start;
+    }
+
+    .admin-toolbar-right .btn {
+        flex: 0 1 auto;
+        white-space: nowrap;
+    }
+
     .admin-filters {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -601,6 +613,16 @@
         margin-left: 0;
         grid-column: 1 / -1;
         justify-self: start;
+    }
+
+    .bulk-group-bar {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: var(--sp-2);
+    }
+
+    .bulk-group-count {
+        grid-column: 1 / -1;
     }
 
     .bulk-price-bar {
@@ -2071,6 +2093,12 @@
     .admin-topbar-actions {
         width: 100%;
         justify-content: flex-start;
+        flex-wrap: wrap;
+        gap: var(--sp-1);
+    }
+
+    .admin-topbar-actions .btn {
+        flex: 0 1 auto;
     }
 
     .p-row {
@@ -2176,6 +2204,8 @@
     .u-row {
         grid-template-columns: auto 46px 1fr;
         grid-template-areas: "check avatar info" "actions actions actions";
+        gap: var(--sp-2);
+        padding: var(--sp-2) var(--sp-3);
     }
 
     .u-row .row-check {
@@ -2190,12 +2220,20 @@
 
     .u-info {
         grid-area: info;
+        min-width: 0;
     }
 
     .u-actions {
         grid-area: actions;
-        justify-content: flex-end;
+        justify-content: flex-start;
         width: 100%;
+        flex-wrap: wrap;
+        gap: var(--sp-1);
+    }
+
+    .u-actions .btn {
+        flex: 0 1 auto;
+        white-space: nowrap;
     }
 
     .order-detail-item {
@@ -2716,10 +2754,42 @@
 @media (max-width: 768px) {
     .v-row {
         grid-template-columns: 40px 1fr;
+        padding: var(--sp-2) var(--sp-3);
+        gap: var(--sp-2);
+    }
+    .v-row .v-avatar {
+        width: 40px;
+        height: 40px;
+        font-size: 1rem;
+    }
+    .v-info {
+        min-width: 0;
+    }
+    .v-top-line {
+        gap: var(--sp-1);
+    }
+    .v-ip {
+        font-size: .9rem;
+    }
+    .v-meta-line {
+        gap: var(--sp-1);
+    }
+    .v-activity-snippet {
+        max-width: 100%;
+        white-space: normal;
+        word-break: break-word;
     }
     .v-actions {
         grid-column: 1 / -1;
         margin-top: var(--sp-2);
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        gap: var(--sp-1);
+        width: 100%;
+    }
+    .v-actions .btn {
+        flex: 0 1 auto;
+        white-space: nowrap;
     }
     .visit-modal-header {
         grid-template-columns: 1fr 1fr;

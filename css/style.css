@@ -445,6 +445,7 @@ h4 {
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
+    flex-wrap: nowrap;
 }
 
 .menu-btn {
@@ -503,11 +504,16 @@ h4 {
     }
 
     .brand-name {
-        max-width: 130px;
+        max-width: 110px;
     }
 
     .header-actions {
         gap: 2px;
+    }
+
+    .account-btn {
+        padding: 6px 8px;
+        min-height: 36px;
     }
 }
 
@@ -521,7 +527,16 @@ h4 {
     }
 
     .brand-name {
-        max-width: 110px;
+        max-width: 90px;
+    }
+
+    .header-bar .icon-btn {
+        width: 34px;
+        height: 34px;
+    }
+
+    .account-btn {
+        padding: 6px 6px;
     }
 }
 
@@ -4410,6 +4425,17 @@ textarea.input {
 
 .account-btn {
     color: var(--brand);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: var(--r-pill);
+    white-space: nowrap;
+}
+
+.account-btn .icon {
+    width: 18px;
+    height: 18px;
 }
 
 .muted {
@@ -4753,6 +4779,42 @@ textarea.input {
     .lightbox-body {
         padding: var(--sp-4);
         padding-bottom: calc(var(--sp-6) + var(--safe-b));
+    }
+
+    .auth-card .lightbox-body {
+        padding-top: var(--sp-6);
+    }
+
+    .auth-tabs {
+        margin-bottom: var(--sp-4);
+    }
+
+    .auth-form {
+        gap: var(--sp-3);
+    }
+
+    .account-panel {
+        gap: var(--sp-2);
+    }
+
+    .account-head {
+        gap: var(--sp-2);
+    }
+
+    .account-avatar {
+        width: 44px;
+        height: 44px;
+        font-size: 1.05rem;
+    }
+
+    .account-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sp-2);
+    }
+
+    .account-actions .btn {
+        flex: 1 1 auto;
     }
 }
 

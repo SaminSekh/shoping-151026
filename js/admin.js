@@ -31,7 +31,7 @@
         bans: [],
         visits: [],
         visitSearch: '',
-        visitDate: 'all',
+        visitDate: 'today',
         visitType: 'all',
         visitActivity: 'all',
         visitSort: 'newest',
@@ -1459,9 +1459,11 @@
         var wrap = $('#orderList');
         if (!wrap) return;
 
-        var counts = { all: state.orders.length, pending: 0, processing: 0, completed: 0, rejected: 0 };
+        var counts = { all: 0, pending: 0, processing: 0, completed: 0, rejected: 0 };
         state.orders.forEach(function (o) {
+            if (!matchesDate(o.placedAt, state.orderDate)) return;
             var st = statusMeta(o.status).id;
+            counts.all++;
             counts[st] = (counts[st] || 0) + 1;
         });
         $$('#orderFilters [data-count]').forEach(function (el) {
@@ -3114,15 +3116,41 @@
         });
     }
 
-    function updateVisitKpis() {
-        var visits = state.visits || [];
+    function filteredVisits() {
+        var q = state.visitSearch;
+        return (state.visits || []).filter(function (v) {
+            if (!matchesDate(v.lastVisit, state.visitDate)) return false;
+
+            if (state.visitType === 'user' && !v.userId && !v.userPhone) return false;
+            if (state.visitType === 'guest' && (v.userId || v.userPhone)) return false;
+
+            if (state.visitActivity !== 'all') {
+                var acts = v.activities || [];
+                var hasActivity = acts.some(function (a) { return a.type === state.visitActivity; });
+                if (!hasActivity) return false;
+            }
+
+            if (!q) return true;
+            var text = [v.ip, v.city, v.country, v.userName, v.userPhone, v.device, v.lastAction].join(' ').toLowerCase();
+            return text.indexOf(q) !== -1;
+        });
+    }
+
+    function visitActionCount(v) {
+        var acts = v.activities || [];
+        if (state.visitActivity === 'all') return acts.length;
+        return acts.filter(function (a) { return a.type === state.visitActivity; }).length;
+    }
+
+    function updateVisitKpis(rows) {
+        rows = rows || filteredVisits();
         var totalVisits = 0;
         var totalActions = 0;
         var activeToday = 0;
 
-        visits.forEach(function (v) {
+        rows.forEach(function (v) {
             totalVisits += (v.visitCount || 1);
-            totalActions += (v.activities || []).length;
+            totalActions += visitActionCount(v);
             if (matchesDate(v.lastVisit, 'today')) activeToday++;
         });
 
@@ -3130,7 +3158,7 @@
         if (elTotalVisits) elTotalVisits.textContent = totalVisits;
 
         var elUniqueIps = $('#visitUniqueIps');
-        if (elUniqueIps) elUniqueIps.textContent = visits.length;
+        if (elUniqueIps) elUniqueIps.textContent = rows.length;
 
         var elActiveToday = $('#visitActiveToday');
         if (elActiveToday) elActiveToday.textContent = activeToday;
@@ -3141,12 +3169,12 @@
 
     function clearVisitFilters() {
         state.visitSearch = '';
-        state.visitDate = 'all';
+        state.visitDate = 'today';
         state.visitType = 'all';
         state.visitActivity = 'all';
         state.visitSort = 'newest';
         if ($('#visitSearch')) $('#visitSearch').value = '';
-        if ($('#visitDate')) $('#visitDate').value = 'all';
+        if ($('#visitDate')) $('#visitDate').value = 'today';
         if ($('#visitType')) $('#visitType').value = 'all';
         if ($('#visitActivity')) $('#visitActivity').value = 'all';
         if ($('#visitSort')) $('#visitSort').value = 'newest';
@@ -3174,24 +3202,8 @@
         var wrap = $('#visitList');
         if (!wrap) return;
 
-        var q = state.visitSearch;
-        var rows = (state.visits || []).filter(function (v) {
-            if (!matchesDate(v.lastVisit, state.visitDate)) return false;
-
-            if (state.visitType === 'user' && !v.userId && !v.userPhone) return false;
-            if (state.visitType === 'guest' && (v.userId || v.userPhone)) return false;
-
-            if (state.visitActivity !== 'all') {
-                var acts = v.activities || [];
-                var hasActivity = acts.some(function (a) { return a.type === state.visitActivity; });
-                if (!hasActivity) return false;
-            }
-
-            if (!q) return true;
-            var text = [v.ip, v.city, v.country, v.userName, v.userPhone, v.device, v.lastAction].join(' ').toLowerCase();
-            return text.indexOf(q) !== -1;
-        });
-
+        var rows = filteredVisits();
+        updateVisitKpis(rows);
         sortVisits(rows, state.visitSort);
 
         var countEl = $('#visitCount');
